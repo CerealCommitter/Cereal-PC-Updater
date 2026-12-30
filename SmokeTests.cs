@@ -258,13 +258,13 @@ public partial class MainWindow
         try
         {
             string Manifest(int id) => Path.Combine(folder.FullName, $"appmanifest_{id}.acf");
-            void Write(int id, int flags, int build, int downloaded, int staged)
+            void Write(int id, int flags, int build, int downloaded, int staged, int target = 456)
             {
                 var name = id == 42 ? "Alpine Crossing" : "Coastal Rally";
                 File.WriteAllText(Manifest(id), $$"""
                     "AppState" {
                     "appid" "{{id}}" "name" "{{name}}" "StateFlags" "{{flags}}"
-                    "buildid" "{{build}}" "TargetBuildID" "456" "BytesDownloaded" "{{downloaded}}"
+                    "buildid" "{{build}}" "TargetBuildID" "{{target}}" "BytesDownloaded" "{{downloaded}}"
                     "BytesToDownload" "104857600" "BytesStaged" "{{staged}}" "BytesToStage" "1073741824"
                     }
                     """);
@@ -304,14 +304,15 @@ public partial class MainWindow
             window.Close();
             if (window.IsVisible || steamWindows.Count != 2) throw new Exception("Closing lost a healthy download.");
             ViewSteamProgress(games[0]);
-            Write(42, 4, 456, 104857600, 1073741824);
-            Write(43, 260, 123, 52428800, 0);
+            // Steam installs a newer build than requested, and retargets the other game to its current build.
+            Write(42, 4, 789, 104857600, 1073741824);
+            Write(43, 260, 123, 52428800, 0, target: 123);
             for (int i = 0; i < 40 && items[1].State != "Updating"; i++) await Task.Delay(100);
-            if (!window.IsVisible || items[0].Current != "456" || items[1].State != "Updating")
+            if (!window.IsVisible || items[0].Current != "789" || items[1].State != "Updating")
                 throw new InvalidOperationException("Steam progress closed before the batch finished.");
-            Write(43, 4, 456, 104857600, 1073741824);
+            Write(43, 4, 123, 104857600, 1073741824, target: 123);
             await tracked.WaitAsync(TimeSpan.FromSeconds(7));
-            if (window.IsVisible || steamWindows.Count != 0 || items.Any(x => x.LauncherUpdate || x.Current != "456"))
+            if (window.IsVisible || steamWindows.Count != 0 || items.Any(x => x.LauncherUpdate) || items[1].Current != "123")
                 throw new InvalidOperationException("Steam progress did not close after build verification.");
             Note("Live Steam progress, batch tracking and auto-close tests passed");
         }

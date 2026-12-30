@@ -272,8 +272,10 @@ public partial class MainWindow
         if (fresh == null || fresh.Key != game.Key || fresh.Name != game.Name) return null;
         if (fresh.State == "Updating") return "Updating";
         if (fresh.State == "Queued") return game.State == "Queued" ? "Still queued" : "Queued";
+        // Steam may install a different build than first planned, such as a newer release or a rollback.
+        // An unchanged build that misses the target is still unconfirmed.
         if (fresh.State == "No update flagged" && fresh.Current != "" &&
-            (game.PublisherVersion == "" || fresh.Current == game.PublisherVersion))
+            (game.PublisherVersion == "" || fresh.Current == game.PublisherVersion || fresh.Current != game.Current))
             return $"Updated • {fresh.Installed}";
         return null;
     }

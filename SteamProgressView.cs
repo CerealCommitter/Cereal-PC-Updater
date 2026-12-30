@@ -139,7 +139,7 @@ public partial class MainWindow
         downloads.HorizontalAlignment = HorizontalAlignment.Left;
         footer.Children.Add(downloads);
         var body = new StackPanel();
-        // Preserve the requested build and initial pause state while inventory rows update in place.
+        // Preserve the starting build and pause state while inventory rows update in place. The target follows Steam.
         var requested = games.ToDictionary(x => x, x => new Entry
         {
             Name = x.Name,
@@ -209,6 +209,7 @@ public partial class MainWindow
                     var original = requested[game];
                     if (fresh?.State is "Updating" or "Queued" || sample?.AppId == SteamAppId(game) && !sample.Paused)
                         original.State = "Updating";
+                    if (fresh is { LauncherUpdate: true, PublisherVersion: not "" }) original.PublisherVersion = fresh.PublisherVersion;
                     var state = SteamProgressState.Describe(original, fresh, sample, phases.Phase(SteamAppId(game)), clock.Elapsed);
                     if (offline && !state.Done) state = new("Steam closed", "Open Steam to continue this update.", Attention: true);
                     if (state.Attention && !rows[game].Attention)

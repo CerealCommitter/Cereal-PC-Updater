@@ -265,6 +265,15 @@ public partial class MainWindow
         Check(SteamConfirmation(before, completed) == null, "Wrong target build is not verified");
         completed.Current = before.PublisherVersion;
         Check(SteamConfirmation(before, completed)?.StartsWith("Updated") == true, "Steam target build confirmed");
+        foreach (var build in new[] { "789", "100" })
+        {
+            completed.Current = build;
+            Check(SteamProgressState.Describe(before, completed, null, null, TimeSpan.Zero) is { Done: true, Phase: "Updated" },
+                "Steam newer or rolled-back build confirmed");
+        }
+        var rollback = Steam(6)!;
+        rollback.PublisherVersion = "100";
+        Check(SteamConfirmation(rollback, Steam(4)) == null, "Unchanged build does not confirm a rollback");
         completed.Key = "Steam App 999";
         Check(SteamConfirmation(before, completed) == null, "Other game cannot confirm download");
         var paused = Steam(516)!;
