@@ -61,7 +61,9 @@ Inventory and results are processed locally. Scans contact the relevant catalogs
 
 ## Disclaimer
 
-**Use Cereal PC Updater at your own risk.** It is provided "as is", without warranty of any kind. To the maximum extent permitted by law, CerealCommitter and contributors are not liable for any claim, damage or loss arising from the app or its use, including data loss, failed updates, system or driver problems, downtime, or issues with games and accounts.
+**Use Cereal PC Updater at your own risk. You are solely responsible for anything it does or changes on your PC, including software, operating system or hardware corruption or damage.** It is provided "as is", without warranty of any kind. To the maximum extent permitted by law, CerealCommitter and contributors are not liable for any claim, damage or loss arising from the app or its use, including data loss, failed updates, system or driver problems, downtime, or issues with games and accounts.
+
+Versions after v1.0.0 ask you to agree to this on first launch, before anything is scanned or updated.
 
 You are responsible for reviewing updates before you approve them and for backing up your data. Updates come from Microsoft, publishers and other third parties, who are responsible for their own software. The full terms are in the [MIT License](LICENSE).
 

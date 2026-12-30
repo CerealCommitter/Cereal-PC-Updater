@@ -19,6 +19,10 @@ If the machine-wide x64 .NET 11 Desktop Runtime is missing, a Windows dialog off
 
 After setup, the updater checks for the runtime again and opens automatically. If setup requires a restart, restart Windows yourself and reopen the updater. For offline PCs, install the [x64 .NET 11 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/11.0) separately. The prompt is disabled for administrator helpers, diagnostic commands and elevated sessions. An existing compatible runtime skips setup entirely.
 
+### User agreement
+
+Versions after v1.0.0 show a responsibility agreement the first time you open the app. Tick the box and choose **Agree and continue** to use it. **Exit**, Esc or closing the window quits without scanning or changing anything. Your answer is saved for your Windows account in %LOCALAPPDATA%\ComputerUpdater\agreement.json, and you are asked again only if the terms change or that file is removed. See the [disclaimer](../README.md#disclaimer).
+
 ### Checking the updater itself
 
 Click **Check for updates** next to the version at the bottom of the sidebar. This sends a request to GitHub’s public Releases API without sending your inventory. You’ll see the installed and latest stable versions. **View release on GitHub** opens the release notes and download in your browser. Preview builds are excluded. In versions after v1.0.0, if an update is running or another dialog is open when the check finishes, the result appears beside the version instead of in a new window. Check again when you are done to open the release link. Finish any active updates, close the app and replace the executable to upgrade.

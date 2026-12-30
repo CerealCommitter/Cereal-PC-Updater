@@ -78,6 +78,7 @@ public partial class MainWindow : Window
         Menu();
         Loaded += async (_, _) =>
         {
+            if (!capture && !ConfirmAgreement(UserAgreement.FilePath)) { Close(); return; }
             if (!offline) await Refresh();
             if (capture)
             {
@@ -167,6 +168,7 @@ public partial class MainWindow : Window
                     await InstallProgressTests(view => CaptureView("app-progress.local.png", view));
                     await SteamProgressTests(view => CaptureView("progress.local.png", view));
                     await GameControlTests();
+                    AgreementTests(view => CaptureView("agreement.local.png", view));
                     SmokeTests();
                     File.WriteAllLines("ui.local.txt", new[] { "UI smoke tests passed", liveSummary }.Concat(scanLines)
                         .Concat(log.Where(line => line.Contains("tests passed") || line.Contains("separation passed") || line.Contains("confirmed only"))));

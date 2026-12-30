@@ -11,6 +11,63 @@ namespace ComputerUpdater;
 
 public partial class MainWindow
 {
+    void AgreementTests(Action<FrameworkElement> captureView)
+    {
+        static IEnumerable<T> Find<T>(DependencyObject root) where T : DependencyObject
+        {
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+            {
+                var child = VisualTreeHelper.GetChild(root, i);
+                if (child is T match) yield return match;
+                foreach (var nested in Find<T>(child)) yield return nested;
+            }
+        }
+        var dir = System.IO.Directory.CreateTempSubdirectory("UpdaterAgreement-");
+        string path = System.IO.Path.Combine(dir.FullName, "nested", "agreement.json");
+        try
+        {
+            // Returns the result, or fails if the prompt appears when it should not.
+            bool Ask(bool agree, bool expected = true)
+            {
+                bool shown = false, valid = false;
+                var pending = Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+                {
+                    var win = OwnedWindows.Cast<Window>().SingleOrDefault(x => x.Title == AgreementTitle);
+                    if (win == null) return;
+                    shown = true;
+                    try
+                    {
+                        var box = Find<CheckBox>(win).Single();
+                        var go = Find<Button>(win).Single(x => Equals(x.Content, "Agree and continue"));
+                        void Toggle() => ((System.Windows.Automation.Provider.IToggleProvider)new System.Windows.Automation.Peers.CheckBoxAutomationPeer(box)).Toggle();
+                        valid = box.IsChecked == false && !go.IsEnabled && !go.IsDefault;
+                        Toggle();
+                        valid &= go.IsEnabled;
+                        if (agree) { captureView((FrameworkElement)win.Content); go.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent)); return; }
+                        Toggle();
+                        valid &= !go.IsEnabled;
+                    }
+                    catch { valid = false; }
+                    win.Close();
+                }));
+                bool result = ConfirmAgreement(path);
+                pending.Abort();
+                if (shown != expected || shown && !valid) throw new Exception("Agreement prompt failed");
+                return result;
+            }
+            if (Ask(false) || System.IO.File.Exists(path)) throw new Exception("Declined agreement was accepted");
+            if (!Ask(true) || !UserAgreement.Accepted(path)) throw new Exception("Agreement was not saved");
+            if (!Ask(true, expected: false)) throw new Exception("Saved agreement was ignored");
+            foreach (var stale in new[] { "{\"Version\":0}", "null", "broken" })
+            {
+                System.IO.File.WriteAllText(path, stale);
+                if (Ask(false)) throw new Exception("Outdated agreement was accepted");
+            }
+            Note("First launch agreement tests passed");
+        }
+        finally { dir.Delete(true); }
+    }
+
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     static extern nint CreateWindowEx(uint ex, string name, string title, uint style, int x, int y,
         int width, int height, nint parent, nint menu, nint instance, nint data);
