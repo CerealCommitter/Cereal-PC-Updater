@@ -123,14 +123,9 @@ public partial class MainWindow
             FontSize = 14,
             Resources = Resources
         };
-        var dock = new DockPanel { Margin = new Thickness(24) };
         var title = new TextBlock { Text = "Steam updates", FontSize = 22, FontWeight = FontWeights.SemiBold };
-        DockPanel.SetDock(title, Dock.Top);
-        dock.Children.Add(title);
         var status = PanelText("Checking downloads…");
         status.Margin = new Thickness(0, 4, 0, 14);
-        DockPanel.SetDock(status, Dock.Top);
-        dock.Children.Add(status);
         var footer = new DockPanel { Margin = new Thickness(0, 8, 0, 0) };
         bool mayHide = true;
         var close = Btn("Run in background", () =>
@@ -143,8 +138,6 @@ public partial class MainWindow
         var downloads = Btn("Steam downloads", () => { if (!capture) Open(GameStores.SteamDownloads); });
         downloads.HorizontalAlignment = HorizontalAlignment.Left;
         footer.Children.Add(downloads);
-        DockPanel.SetDock(footer, Dock.Bottom);
-        dock.Children.Add(footer);
         var body = new StackPanel();
         // Preserve the requested build and initial pause state while inventory rows update in place.
         var requested = games.ToDictionary(x => x, x => new Entry
@@ -160,8 +153,8 @@ public partial class MainWindow
         var rows = games.ToDictionary(x => x, x => new UpdateProgressRow(body, x.Name));
         foreach (var row in rows.Values) row.Display("Checking", "Reading Steam’s queue…");
         foreach (var issue in issues) body.Children.Add(PanelText(issue));
-        dock.Children.Add(new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
-        win.Content = new Grid { Background = Brushes.White, Children = { dock } };
+        var scroll = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        win.Content = new Grid { Background = Brushes.White, Children = { TopToBottom(24, scroll, title, status, scroll, footer) } };
         foreach (var game in games) steamWindows[game.Key] = win;
         SteamTracking.Visibility = Visibility.Visible;
         win.Closing += (_, e) =>

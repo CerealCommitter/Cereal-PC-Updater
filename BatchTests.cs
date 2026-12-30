@@ -49,8 +49,9 @@ public partial class MainWindow
             WindowsUpdates.CallbackRejected(new ArgumentException()) &&
             !WindowsUpdates.CallbackRejected(new UnauthorizedAccessException()), "Handle only callback rejection HRESULTs");
         var terms = WindowsUpdates.TermsWindow("Sample Windows update", new string('x', 10000));
-        var termsPanel = (DockPanel)terms.Content;
-        Check(termsPanel.Children.OfType<TextBox>().Single() is { IsReadOnly: true, VerticalScrollBarVisibility: ScrollBarVisibility.Auto } &&
+        var termsPanel = (Grid)terms.Content;
+        Check(termsPanel.Children[0] is TextBlock && termsPanel.Children[1] is TextBox && termsPanel.Children[2] is StackPanel &&
+            termsPanel.Children.OfType<TextBox>().Single() is { IsReadOnly: true, VerticalScrollBarVisibility: ScrollBarVisibility.Auto } &&
             termsPanel.Children.OfType<StackPanel>().Single().Children.OfType<Button>().Single(x => x.IsDefault).IsCancel,
             "Terms must be scrollable and default to decline");
         terms.Close();

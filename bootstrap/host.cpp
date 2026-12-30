@@ -86,6 +86,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
     wchar_t path[32768]{};
     auto count = GetModuleFileNameW(nullptr, path, _countof(path));
     if (!count || count >= _countof(path)) return 1;
+    // This host also runs the elevated helper. Don't let user variables load other code into .NET.
+    for (auto name : {L"DOTNET_STARTUP_HOOKS", L"DOTNET_ADDITIONAL_DEPS", L"DOTNET_SHARED_STORE",
+        L"CORECLR_ENABLE_PROFILING", L"CORECLR_PROFILER", L"CORECLR_PROFILER_PATH", L"CORECLR_PROFILER_PATH_64",
+        L"DOTNET_ENABLE_PROFILING", L"DOTNET_PROFILER", L"DOTNET_PROFILER_PATH", L"DOTNET_PROFILER_PATH_64"})
+        SetEnvironmentVariableW(name, nullptr);
     int argc = 0;
     auto args = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (!args) return 1;

@@ -823,6 +823,34 @@ public partial class MainWindow : Window
         }
     }
     static TextBlock PanelText(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap, LineHeight = 22, Margin = new Thickness(0, 0, 8, 12), Foreground = ColorOf("#495976") };
+    // Children are added in visual order so keyboards and screen readers follow it. Only fill stretches.
+    internal static Grid TopToBottom(double margin, UIElement fill, params UIElement?[] elements)
+    {
+        var layout = new Grid { Margin = new Thickness(margin) };
+        foreach (var element in elements.OfType<UIElement>())
+        {
+            layout.RowDefinitions.Add(new RowDefinition { Height = element == fill ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
+            Grid.SetRow(element, layout.RowDefinitions.Count - 1);
+            layout.Children.Add(element);
+        }
+        return layout;
+    }
+    // Selectable, so lines can be copied into a problem report.
+    TextBox ActivityText()
+    {
+        var text = new TextBox
+        {
+            Text = string.Join("\n\n", log),
+            IsReadOnly = true,
+            TextWrapping = TextWrapping.Wrap,
+            BorderThickness = new Thickness(0),
+            Background = Brushes.Transparent,
+            Foreground = ColorOf("#495976"),
+            Margin = new Thickness(0, 0, 8, 12)
+        };
+        System.Windows.Automation.AutomationProperties.SetName(text, "Activity");
+        return text;
+    }
     bool Dialog(string title, UIElement body, string? confirm = null, UIElement? warning = null, Action<Button>? configure = null, Window? owner = null, Button? alternate = null, string cancelLabel = "Cancel", UIElement? consent = null)
     {
         var win = new Window
@@ -840,20 +868,7 @@ public partial class MainWindow : Window
             FontSize = 14,
             Resources = Resources
         };
-        // Added top to bottom so keyboards and screen readers follow the visual order.
-        var layout = new Grid { Margin = new Thickness(26) };
-        void AddRow(UIElement element, bool fill = false)
-        {
-            layout.RowDefinitions.Add(new RowDefinition { Height = fill ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
-            Grid.SetRow(element, layout.RowDefinitions.Count - 1);
-            layout.Children.Add(element);
-        }
         var head = PanelText(title); head.Foreground = ColorOf("#19233B"); head.FontSize = 22; head.LineHeight = 32; head.FontWeight = FontWeights.Bold;
-        AddRow(head);
-        if (warning != null) AddRow(warning);
-        AddRow(new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }, fill: true);
-        // Stays visible above the buttons when the text has to scroll.
-        if (consent != null) AddRow(consent);
         var footer = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
         var cancel = Btn(confirm == null ? "Close" : cancelLabel, () => win.DialogResult = false);
         cancel.IsCancel = true;
@@ -866,7 +881,9 @@ public partial class MainWindow : Window
             configure?.Invoke(b);
             footer.Children.Add(b);
         }
-        AddRow(footer);
+        var scroll = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        // Consent stays visible above the buttons when the text has to scroll.
+        var layout = TopToBottom(26, scroll, head, warning, scroll, consent, footer);
         foreach (Button button in footer.Children)
         {
             button.Margin = new Thickness(button == cancel ? 0 : 10, 6, 0, 0);
@@ -900,7 +917,7 @@ public partial class MainWindow : Window
         EpicConnection(panel);
         return Dialog("Account sign-in", panel, "Refresh games");
     }
-    void Activity() => Dialog("Activity this session", PanelText(string.Join("\n\n", log)));
+    void Activity() => Dialog("Activity this session", ActivityText());
     void Coverage() => Dialog("Scan coverage", PanelText(
         "Update   •   An installable version was listed by WinGet or Windows Update. Overview covers the whole PC. Category buttons cover that category, including filtered rows. Selected updates can span categories.\n\n" +
         "Checked   •   No newer release was reported by the matched source. This does not guarantee the latest release.\n\n" +

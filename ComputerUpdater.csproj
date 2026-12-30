@@ -14,6 +14,7 @@
     <!-- The same app host handles UAC. Use the machine runtime, never a per-user extraction cache. -->
     <AppHostDotNetSearch>Global</AppHostDotNetSearch>
     <SelfContained>false</SelfContained>
+    <StartupHookSupport>false</StartupHookSupport>
     <IncludeAllContentForSelfExtract>false</IncludeAllContentForSelfExtract>
     <IncludeNativeLibrariesForSelfExtract>false</IncludeNativeLibrariesForSelfExtract>
     <ApplicationIcon>assets\app.ico</ApplicationIcon>

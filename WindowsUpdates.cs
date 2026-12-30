@@ -80,7 +80,6 @@ static class WindowsUpdates
             MinWidth = Math.Min(380, work.Width),
             MinHeight = Math.Min(300, work.Height)
         };
-        var panel = new DockPanel { Margin = new Thickness(20) };
         var actions = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -99,8 +98,6 @@ static class WindowsUpdates
         accept.Click += (_, _) => window.DialogResult = true;
         actions.Children.Add(decline);
         actions.Children.Add(accept);
-        DockPanel.SetDock(actions, Dock.Bottom);
-        panel.Children.Add(actions);
         var heading = new TextBlock
         {
             Text = title,
@@ -111,17 +108,16 @@ static class WindowsUpdates
             FontWeight = FontWeights.SemiBold,
             Margin = new Thickness(0, 0, 0, 12)
         };
-        DockPanel.SetDock(heading, Dock.Top);
-        panel.Children.Add(heading);
-        panel.Children.Add(new TextBox
+        var text = new TextBox
         {
             Text = terms,
             TextWrapping = TextWrapping.Wrap,
             IsReadOnly = true,
             Padding = new Thickness(10),
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto
-        });
-        window.Content = panel;
+        };
+        System.Windows.Automation.AutomationProperties.SetName(text, "License terms");
+        window.Content = MainWindow.TopToBottom(20, text, heading, text, actions);
         return window;
     }
 

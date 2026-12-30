@@ -52,12 +52,7 @@ public partial class MainWindow
                 Foreground = ColorOf("#19233B"),
                 Resources = owner.Resources
             };
-            var dock = new DockPanel { Margin = new Thickness(24) };
-            DockPanel.SetDock(heading, Dock.Top);
-            dock.Children.Add(heading);
             status.Margin = new Thickness(0, 4, 0, 14);
-            DockPanel.SetDock(status, Dock.Top);
-            dock.Children.Add(status);
             var footer = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 2, 0, 0) };
             background = Btn("Run in background", () =>
             {
@@ -66,7 +61,7 @@ public partial class MainWindow
             }, true);
             reveal = Btn("Show installer", () =>
             {
-                if (finished) owner.Dialog("Activity this session", PanelText(string.Join("\n\n", owner.log)), owner: Window);
+                if (finished) owner.Dialog("Activity this session", owner.ActivityText(), owner: Window);
                 else owner.RevealInstaller(owner, new RoutedEventArgs());
             });
             reveal.Visibility = Visibility.Collapsed;
@@ -80,15 +75,12 @@ public partial class MainWindow
                 button.Padding = new Thickness(9, 9, 9, 9);
                 footer.Children.Add(button);
             }
-            DockPanel.SetDock(footer, Dock.Bottom);
-            dock.Children.Add(footer);
             var body = new StackPanel();
             versions = batch.ToDictionary(x => x, x => x.Current.Length == 0 ? x.Latest : $"{x.Installed} → {x.Latest}");
             rows = batch.ToDictionary(x => x, x => new UpdateProgressRow(body, x.Name));
             foreach (var entry in batch) rows[entry].Display("Queued", versions[entry]);
             scroll = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-            dock.Children.Add(scroll);
-            Window.Content = new Grid { Background = Brushes.White, Children = { dock } };
+            Window.Content = new Grid { Background = Brushes.White, Children = { TopToBottom(24, scroll, heading, status, scroll, footer) } };
             Window.Closing += (_, e) =>
             {
                 if (finished) return;
