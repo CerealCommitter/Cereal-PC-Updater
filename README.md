@@ -19,7 +19,9 @@
 
 ## Get started
 
-1. Download **CerealPCUpdater.exe** from [GitHub Releases](https://github.com/CerealCommitter/Cereal-PC-Updater/releases/latest). The first release is **v1.0.0**. It is a portable, unsigned Windows x64 application. Windows may show an unknown publisher warning.
+**Requirements:** Windows 11 x64 and the x64 .NET 11 Desktop Runtime, which the app can help install. Windows 10 and Windows on Arm have not been tested.
+
+1. Download **CerealPCUpdater.exe** from [GitHub Releases](https://github.com/CerealCommitter/Cereal-PC-Updater/releases/latest). It is a portable, unsigned Windows x64 application, so Windows may warn about it or block it. [Verify the checksum](#verify-your-download) before opening it, then see [Windows blocks the download](docs/guide.md#windows-blocks-the-download).
 2. Open the file as a normal user. If the x64 **.NET 11 Desktop Runtime** is missing, the app asks before downloading Microsoft’s installer. You can cancel or [install the runtime manually](https://dotnet.microsoft.com/en-us/download/dotnet/11.0).
 3. Let the first scan finish. Double-click a row to see its source and installed version. The scan does not install updates.
 4. Save your work. Choose **Update** for one item, **Update selected** for checked rows or **Update all on PC** for all automatic offers, including those hidden by search. Review the list before confirming.
@@ -41,7 +43,9 @@ The full scan uses Windows PowerShell, WinGet from App Installer, Windows Update
 
 Select **Check for updates** next to the version in the lower-left sidebar. It compares your copy with the latest stable GitHub release. Open the release page to download a newer version, finish active work, close the app and replace the executable. **Scan for updates** at the top checks the PC itself.
 
-To verify your download, run this in PowerShell from the download folder and compare the result with the checksum for the same release.
+### Verify your download
+
+Run this in PowerShell from the download folder and compare the result with the checksum for the same release.
 
 ```powershell
 Get-FileHash .\CerealPCUpdater.exe -Algorithm SHA256
@@ -53,6 +57,6 @@ Inventory and results are processed locally. Scans contact the relevant catalogs
 
 **Advanced Steam Integration is optional and off by default.** It opens a local developer port that other software on the PC could use to control your signed-in Steam session. Fully exit Steam to close it. Read the [setup instructions and limitations](docs/guide.md#advanced-steam-integration) before enabling it.
 
-[User guide](docs/guide.md) · [Troubleshooting](docs/guide.md#troubleshooting) · [Build instructions](docs/build.md) · [Report a problem](https://github.com/CerealCommitter/Cereal-PC-Updater/issues/new)
+[User guide](docs/guide.md) · [Troubleshooting](docs/guide.md#troubleshooting) · [Build instructions](docs/build.md) · [Report a problem](https://github.com/CerealCommitter/Cereal-PC-Updater/issues/new/choose) (GitHub account required) · [Security](SECURITY.md) · [Third-party notices](THIRD-PARTY-NOTICES.md)
 
 Screenshots use sample inventory. Cereal PC Updater is an independent project by CerealCommitter.

@@ -6,6 +6,13 @@
 
 Save **CerealPCUpdater.exe** in a folder you control. Launch it as your normal Windows user. Keep Windows PowerShell, App Installer with WinGet, and Windows Update available for the full scan.
 
+### Windows blocks the download
+
+The app is unsigned, so Windows cannot confirm its publisher. First [compare the file's SHA-256 checksum](../README.md#verify-your-download) with the one on the same GitHub release. If it does not match, delete the file.
+
+- **Microsoft Defender SmartScreen** may show **Windows protected your PC**. If the checksum matches and you choose to trust the app, select **More info**, then **Run anyway**. Managed PCs may not offer that option.
+- **Smart App Control** on Windows 11 can block unsigned apps, and it has no exception for a single app. We do not recommend turning it off to run this updater. On a PC where it blocks the app, wait for a signed release.
+
 ### First launch
 
 If the machine-wide x64 .NET 11 Desktop Runtime is missing, a Windows dialog offers **Download and install**, **Microsoft download page** and **Cancel**. Cancel is the default. No runtime download starts until you choose to install. The automatic option downloads about 60 MiB from Microsoft, verifies the file against a pinned SHA-256 digest and trusted Microsoft signature, and starts Microsoft setup. Windows may ask for administrator approval. The shared runtime stays installed for other apps.
@@ -14,7 +21,7 @@ After setup, the updater checks for the runtime again and opens automatically. I
 
 ### Checking the updater itself
 
-Click **Check for updates** next to the version at the bottom of the sidebar. This sends a request to GitHub’s public Releases API without sending your inventory. You’ll see the installed and latest stable versions. **View release on GitHub** opens the release notes and download in your browser. Preview builds are excluded. Finish any active updates, close the app and replace the executable to upgrade.
+Click **Check for updates** next to the version at the bottom of the sidebar. This sends a request to GitHub’s public Releases API without sending your inventory. You’ll see the installed and latest stable versions. **View release on GitHub** opens the release notes and download in your browser. Preview builds are excluded. In versions after v1.0.0, if an update is running or another dialog is open when the check finishes, the result appears beside the version instead of in a new window. Check again when you are done to open the release link. Finish any active updates, close the app and replace the executable to upgrade.
 
 ### Scanning your PC
 
@@ -107,9 +114,10 @@ Online scans contact the configured update services and applicable manufacturers
 | What you see | What to do |
 | --- | --- |
 | Apps missing or a scan incomplete | Open **Activity** and **Scan coverage**. Check that `winget --version` works in PowerShell and that Windows Update is reachable. Retry the scan after resolving any source errors. |
+| Windows blocks CerealPCUpdater.exe | Verify the checksum, then follow [Windows blocks the download](#windows-blocks-the-download). |
 | No progress during an installation | Check for Windows approval, a minimized setup window or an open application. Use **Show installer** when available. Some installers never report percentages. |
 | An installer finished but the version is unconfirmed | Restart if requested. Run a new scan and check the application’s own version before retrying. |
 | An update is still pending in Steam or Epic | Open the signed-in launcher, check its queue and refresh Games. Some client or game updates require interaction in that launcher. |
 | GitHub update check unavailable | Check your connection and try later, or open [Releases](https://github.com/CerealCommitter/Cereal-PC-Updater/releases). A failed check leaves the installed version unchanged. |
 
-For a reproducible problem, [open an issue](https://github.com/CerealCommitter/Cereal-PC-Updater/issues/new). Include the app version, Windows build, update source and steps. Remove personal paths, account IDs, machine names and tokens from screenshots or logs.
+For a reproducible problem, [open an issue](https://github.com/CerealCommitter/Cereal-PC-Updater/issues/new/choose). A GitHub account is required. Report vulnerabilities [privately](../SECURITY.md). Include the app version, Windows build, update source and steps. Remove personal paths, account IDs, machine names and tokens from screenshots or logs.

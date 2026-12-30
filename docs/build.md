@@ -27,7 +27,7 @@ For a signed release, close the app and run `./Sign-Release.ps1 -Thumbprint <cer
 
 ## Preparing a release
 
-1. Keep the three-part version in `ComputerUpdater.csproj` and the version resource in `bootstrap/app.rc` in sync. Use the matching Git tag `vMAJOR.MINOR.PATCH`.
+1. Keep the three-part version in `ComputerUpdater.csproj` and the version resource in `bootstrap/app.rc` in sync. Commit the release, create the matching Git tag `vMAJOR.MINOR.PATCH`, then publish from a clean checkout of that tag. The managed assembly then records the commit in its informational version. Never attach a build made before the commit.
 2. Run the checks above against the final Windows x64 executable. Test real installers, administrator approval and first launch separately on a disposable Windows system before relying on those flows.
 3. After any signing step, generate the checksum using `Get-FileHash .\dist\CerealPCUpdater.exe -Algorithm SHA256`. Attach the executable and its checksum to the matching GitHub release.
 4. Publish as a stable release. The in-app checker reads the latest stable tag from `CerealCommitter/Cereal-PC-Updater` and offers a link to that exact release. Check the public download and compare its checksum with the local file.

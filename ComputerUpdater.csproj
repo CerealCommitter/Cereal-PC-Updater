@@ -25,7 +25,7 @@
   </ItemGroup>
   <Target Name="CheckWorkerPackage" BeforeTargets="PrepareForPublish">
     <Error Condition="'$(SelfContained)' == 'true' or '$(IncludeAllContentForSelfExtract)' == 'true' or '$(IncludeNativeLibrariesForSelfExtract)' == 'true' or '$(AppHostDotNetSearch)' != 'Global'"
-           Text="The update helper must use the machine-wide desktop runtime without bundle extraction. See README.md."/>
+           Text="The update helper must use the machine-wide desktop runtime without bundle extraction. See docs/build.md."/>
   </Target>
   <!-- Keep the SDK bundle format. Only the startup host changes. -->
   <Target Name="BuildStartupHost" AfterTargets="PrepareForBundle" Condition="'$(PublishSingleFile)' == 'true'">

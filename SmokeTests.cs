@@ -345,8 +345,21 @@ public partial class MainWindow
             try { ParseRelease(tag, tag == "v9.0.0"); throw new Exception("Invalid release accepted"); }
             catch (System.IO.InvalidDataException) { }
         }
+        var api = new Uri("https://api.github.com/repos/a/b/releases/latest");
+        Check(UpdaterRelease.Redirect(api, new Uri("/repositories/1/releases/latest", UriKind.Relative)).AbsoluteUri ==
+            "https://api.github.com/repositories/1/releases/latest", "Follow GitHub API redirects");
+        foreach (var target in new[] { "https://example.com/", "http://api.github.com/", "https://api.github.com:444/", "https://api.github.com.example.com/", null })
+        {
+            try { UpdaterRelease.Redirect(api, target == null ? null : new Uri(target)); throw new Exception("Unsafe redirect accepted"); }
+            catch (System.IO.InvalidDataException) { }
+        }
+        System.Windows.Interop.ComponentDispatcher.PushModal();
+        try { Click(UpdaterCheck); }
+        finally { System.Windows.Interop.ComponentDispatcher.PopModal(); }
+        Check(UpdaterCheck.IsEnabled && UpdaterCheckLabel.Text == "Up to date", "Updater result stays inline over a dialog");
         CancelNext("You’re up to date");
         Click(UpdaterCheck);
+        Check(UpdaterCheckLabel.Text == "Check for updates", "Updater label resets");
         Check(seen && dialogError == null && UpdaterCheck.IsEnabled, "Updater release dialog");
         Note("Updater version, GitHub release and dialog tests passed");
         using (var wait = BeginLauncherWait())
