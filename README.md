@@ -59,4 +59,13 @@ Inventory and results are processed locally. Scans contact the relevant catalogs
 
 [User guide](docs/guide.md) · [Troubleshooting](docs/guide.md#troubleshooting) · [Build instructions](docs/build.md) · [Report a problem](https://github.com/CerealCommitter/Cereal-PC-Updater/issues/new/choose) (GitHub account required) · [Security](SECURITY.md) · [Third-party notices](THIRD-PARTY-NOTICES.md)
 
-Screenshots use sample inventory. Cereal PC Updater is an independent project by CerealCommitter.
+## License
+
+The code is released under the [MIT License](LICENSE): you can use, modify, and share it, as long as the copyright notice stays with it. It comes with no warranty.
+
+Not covered by the license:
+
+- The CerealCommitter logo (`assets/CerealCommitter.png`, `assets/app.ico`, and the copies in the screenshots and built into `CerealPCUpdater.exe`). It remains © CerealCommitter. If you reuse the code, use your own logo.
+- Third-party components and names. The .NET component built into the executable has its own [notice](THIRD-PARTY-NOTICES.md). Product names and trademarks belong to their respective owners.
+
+Screenshots use sample inventory. Cereal PC Updater is an independent project by CerealCommitter. It is not affiliated with Microsoft, Valve, Epic Games or the other publishers it checks.
