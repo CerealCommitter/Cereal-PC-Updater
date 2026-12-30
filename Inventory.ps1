@@ -47,7 +47,7 @@ $items = @(
         Get-CimInstance Win32_BIOS | ForEach-Object { Item Hardware BIOS $_.SMBIOSBIOSVersion $_.Manufacturer BIOS }
         Get-CimInstance Win32_Processor | ForEach-Object { Item Hardware $_.Name $_.Revision $_.Manufacturer CPU }
         Get-CimInstance Win32_VideoController | ForEach-Object { Item Hardware $_.Name $_.DriverVersion $_.AdapterCompatibility GPU }
-        Get-CimInstance Win32_PhysicalMemory | ForEach-Object { Item Hardware "$($_.PartNumber.Trim())  $($_.Capacity/1GB) GB" "$($_.ConfiguredClockSpeed) MT/s" $_.Manufacturer $_.DeviceLocator }
+        Get-CimInstance Win32_PhysicalMemory | ForEach-Object { Item Hardware "$(([string]$_.PartNumber).Trim())  $($_.Capacity/1GB) GB" "$($_.ConfiguredClockSpeed) MT/s" $_.Manufacturer $_.DeviceLocator }
         Get-CimInstance Win32_DiskDrive | ForEach-Object { Item Hardware $_.Model $_.FirmwareRevision $_.InterfaceType $_.DeviceID }
         Get-CimInstance Win32_NetworkAdapter -Filter 'PhysicalAdapter=True' | ForEach-Object { Item Hardware $_.Name '' $_.Manufacturer $_.PNPDeviceID }
     }

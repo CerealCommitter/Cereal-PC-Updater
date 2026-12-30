@@ -240,6 +240,7 @@ public partial class MainWindow
         Check(GameStores.EpicItem(game.Replace("{", "{\"MainGameAppName\":\"parent\",")) == null &&
             GameStores.EpicItem(game.Replace("{", "{\"AppCategories\":[\"engine\"],")) == null, "Epic DLC and non-games");
         var now = new DateTime(2026, 10, 5, 12, 0, 0, DateTimeKind.Utc);
+        var epicNow = now.ToLocalTime(); // Epic log times are UTC and shown in local time.
         var direct = Steam(6)!;
         direct.StoreDetected = true;
         Check(GameUpdates.PlayUri(direct) == "steam://rungameid/42" && direct.GameButton == "Update", "Steam request");
@@ -311,27 +312,27 @@ public partial class MainWindow
         Check(steamClient.LauncherUpdate && steamClient.DisplayState == "Update available" && steamClient.Latest == "124" && !steamClient.Ready, "Steam newer client");
         const string response = "[2026.10.05-11.00.00:000][  1]LogSelfUpdateService: Launcher build response EpicGamesLauncher:EpicGamesLauncher:EpicGamesLauncher:20.1.2-567+++UE5";
         var client = new Entry { Current = "20.1.2.0", IsClient = true };
-        GameStores.EpicClientStatus(client, response + "\nLauncher is up-to-date with the latest available version.", now);
+        GameStores.EpicClientStatus(client, response + "\nLauncher is up-to-date with the latest available version.", epicNow);
         Check(client.State == "Checked" && client.DisplayState == "Client current", "Epic equivalent versions");
         const string current = response + "\n[2026.10.05-11.00.00:132][732]LogSelfUpdateService: Launcher is up-to-date with the latest available version.";
         const string offered = "\n[2026.10.05-11.00.00:864][768]LogEGLv2Upgrade: Rollout: re-checked after a config change, upgrade offered (was withdrawn, state Idle, inCohort=1 fraction=1.0000).";
         const string prompt = "\n[2026.10.05-11.00.08:107][966]LogEGLv2UpgradePrompt: Showing the EGLv2 upgrade prompt.";
         const string declined = "\n[2026.10.05-11.10.00:391][494]LogEGLv2Upgrade: DeclineUpgrade: declined from Modal.";
         const string withdrawn = "\n[2026.10.05-11.15.00:998][723]LogEGLv2Upgrade: Rollout: re-checked after a config change, upgrade withdrawn (was offered, state Idle, inCohort=0 fraction=0.0000).";
-        GameStores.EpicClientStatus(client, current + offered + prompt + declined, now);
+        GameStores.EpicClientStatus(client, current + offered + prompt + declined, epicNow);
         Check(client is { LauncherUpdate: true, State: "Upgrade offered", DisplayState: "Update available", Latest: "EGLv2", Ready: false } &&
             client.Source.Contains("dismissed"), "Epic migration survives dismissal and current patch");
-        GameStores.EpicClientStatus(client, offered + "\n" + current, now);
+        GameStores.EpicClientStatus(client, offered + "\n" + current, epicNow);
         Check(client.EpicUpgradeOffered, "Epic current patch does not supersede a rollout");
-        GameStores.EpicClientStatus(client, current + offered + withdrawn, now);
+        GameStores.EpicClientStatus(client, current + offered + withdrawn, epicNow);
         Check(!client.EpicUpgradeOffered && !client.LauncherUpdate && client.State == "Checked", "Epic withdrawal");
-        GameStores.EpicClientStatus(client, prompt, now);
+        GameStores.EpicClientStatus(client, prompt, epicNow);
         Check(client.LauncherUpdate, "Epic standalone prompt");
-        GameStores.EpicClientStatus(client, current + offered, now.AddDays(2));
+        GameStores.EpicClientStatus(client, current + offered, epicNow.AddDays(2));
         Check(!client.LauncherUpdate && client.State == "Stale check", "Epic expired upgrade");
-        GameStores.EpicClientStatus(client, "LogInit: Build: 19.1.2-123\n" + current + offered, now);
+        GameStores.EpicClientStatus(client, "LogInit: Build: 19.1.2-123\n" + current + offered, epicNow);
         Check(!client.LauncherUpdate && client.State == "Check Epic", "Offer from replaced launcher");
-        GameStores.EpicClientStatus(client, response, now.AddDays(2));
+        GameStores.EpicClientStatus(client, response, epicNow.AddDays(2));
         Check(client.State == "Stale check", "Epic stale check");
         var dir = Directory.CreateTempSubdirectory("ComputerUpdater-tests-");
         try
@@ -342,10 +343,10 @@ public partial class MainWindow
             File.WriteAllText(FileIn("beta"), "publicbeta");
             Check(GameStores.BetaSelected(FileIn("beta")), "Beta client");
             File.WriteAllText(FileIn("client.log"), "LogInit: Build: 20.1.2-123\n" + new string('.', 2_100_000) + "\n" + response);
-            GameStores.EpicClientStatus(client, GameStores.ClientLog(FileIn("client.log")), now);
+            GameStores.EpicClientStatus(client, GameStores.ClientLog(FileIn("client.log")), epicNow);
             Check(client.LauncherUpdate && client.Source.Contains("123 → 567"), "Long log changelist");
             File.WriteAllText(FileIn("client.log"), current + offered + "\n" + new string('.', 2_100_000) + declined);
-            GameStores.EpicClientStatus(client, GameStores.ClientLog(FileIn("client.log")), now);
+            GameStores.EpicClientStatus(client, GameStores.ClientLog(FileIn("client.log")), epicNow);
             Check(client.EpicUpgradeOffered, "Long log upgrade offer");
             Directory.CreateDirectory(FileIn("Pending"));
             File.WriteAllText(FileIn("game.item"), game);

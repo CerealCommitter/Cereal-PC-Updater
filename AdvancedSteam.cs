@@ -334,7 +334,7 @@ public partial class MainWindow
             if (!due || !steamOptions.Due(now) || SteamSession.Playing()) return;
             steamOptions = steamOptions with { LastRun = DateOnly.FromDateTime(now) };
             steamOptions.Save();
-            var selected = fresh.Where(x => x.row != null && ScheduledGame(x.row)).Select(x => x.row!).ToList();
+            var selected = fresh.Where(x => x.row != null && ScheduledGame(x.row)).Select(x => x.old).ToList();
             if (selected.Count > 0) await SendSteam(selected, true);
             else Note("Scheduled Steam check • no eligible pending games.");
         }

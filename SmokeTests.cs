@@ -327,6 +327,11 @@ public partial class MainWindow
 
     async Task GameControlTests()
     {
+        // PowerShell treats curly quotes as string delimiters. A path must never run as script.
+        bool rejected = false;
+        try { await SteamSession.VerifyPublisher("C:\\missing\\x\u2019; \u2019Valve\u2019; #"); }
+        catch (Exception ex) when (ex is not TimeoutException) { rejected = true; }
+        if (!rejected) throw new Exception("Quoted Steam path ran as script");
         // Use an isolated fixture window. Never inspect or invoke the user's launchers in diagnostics.
         int requested = 0, wrong = 0;
         var panel = new StackPanel();

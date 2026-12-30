@@ -43,7 +43,7 @@ public partial class MainWindow
                 Title = "PC updates",
                 Width = 570,
                 SizeToContent = SizeToContent.Height,
-                MaxHeight = Math.Min(650, owner.ActualHeight - 30),
+                MaxHeight = Math.Clamp(owner.ActualHeight - 30, 260, 650),
                 WindowStartupLocation = WindowStartupLocation.CenterOwner,
                 ResizeMode = ResizeMode.CanMinimize,
                 Background = Brushes.White,

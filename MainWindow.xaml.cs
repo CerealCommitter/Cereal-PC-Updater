@@ -835,6 +835,7 @@ public partial class MainWindow : Window
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             ResizeMode = ResizeMode.NoResize,
             Background = Brushes.White,
+            Foreground = ColorOf("#19233B"),
             FontFamily = FontFamily,
             FontSize = 14,
             Resources = Resources

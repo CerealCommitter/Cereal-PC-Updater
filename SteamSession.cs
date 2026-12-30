@@ -94,9 +94,11 @@ internal static class SteamSession
 
     internal static async Task VerifyPublisher(string path, CancellationToken token = default)
     {
+        // Encode the path. PowerShell also ends single-quoted strings at curly quotes, which are valid in folder names.
         var script = "$env:PSModulePath=\"$PSHOME\\Modules\"; Import-Module \"$PSHOME\\Modules\\Microsoft.PowerShell.Security\\Microsoft.PowerShell.Security.psd1\" -ErrorAction Stop; " +
-            "$s=Get-AuthenticodeSignature -LiteralPath '" + path.Replace("'", "''") +
-            "'; if($s.Status -eq 'Valid' -and $s.SignerCertificate.Subject -match '^CN=Valve Corp(oration)?\\.?,' ){ 'Valve' }";
+            "$file=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('" +
+            Convert.ToBase64String(Encoding.Unicode.GetBytes(path)) + "')); " +
+            "$s=Get-AuthenticodeSignature -LiteralPath $file; if($s.Status -eq 'Valid' -and $s.SignerCertificate.Subject -match '^CN=Valve Corp(oration)?\\.?,' ){ 'Valve' }";
         var result = await Scanner.Run(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
             15, token, "-NoProfile", "-NonInteractive", "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(script)));
         if (result.Trim() != "Valve") throw new IOException("Could not verify Valve’s signature. Check your Steam installation.");

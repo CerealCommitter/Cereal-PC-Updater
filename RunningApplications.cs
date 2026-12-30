@@ -35,7 +35,7 @@ internal static class RunningApplications
     }
 
     static bool SharedImage(string name) => Regex.IsMatch(name,
-        @"^(unins.*|setup|install|update|updater|launcher|dotnet|msiexec|rundll32|explorer|cmd|powershell|pwsh|winget|computerupdater)$",
+        @"^(unins.*|setup|install|update|updater|launcher|dotnet|msiexec|rundll32|explorer|cmd|powershell|pwsh|winget|computerupdater|cerealpcupdater)$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     internal static string? Image(Entry item)
