@@ -21,11 +21,11 @@ After setup, the updater checks for the runtime again and opens automatically. I
 
 ### User agreement
 
-Versions after v1.0.0 show a responsibility agreement the first time you open the app. Tick the box and choose **Agree and continue** to use it. **Exit**, Esc or closing the window quits before the app scans or updates anything. If you installed the .NET runtime from the earlier setup prompt, it stays installed. Your answer is saved for your Windows account in %LOCALAPPDATA%\ComputerUpdater\agreement.json, and you are asked again only if the terms change or that file is removed. See the [disclaimer](../README.md#disclaimer).
+Since v1.0.1, the app shows a responsibility agreement the first time you open the app. Tick the box and choose **Agree and continue** to use it. **Exit**, Esc or closing the window quits before the app scans or updates anything. If you installed the .NET runtime from the earlier setup prompt, it stays installed. Your answer is saved for your Windows account in %LOCALAPPDATA%\ComputerUpdater\agreement.json, and you are asked again only if the terms change or that file is removed. See the [disclaimer](../README.md#disclaimer).
 
 ### Checking the updater itself
 
-Click **Check for updates** next to the version at the bottom of the sidebar. This sends a request to GitHub’s public Releases API without sending your inventory. You’ll see the installed and latest stable versions. **View release on GitHub** opens the release notes and download in your browser. Preview builds are excluded. In versions after v1.0.0, if an update is running or another dialog is open when the check finishes, the result appears beside the version instead of in a new window. Check again when you are done to open the release link. Finish any active updates, close the app and replace the executable to upgrade.
+Click **Check for updates** next to the version at the bottom of the sidebar. This sends a request to GitHub’s public Releases API without sending your inventory. You’ll see the installed and latest stable versions. **View release on GitHub** opens the release notes and download in your browser. Preview builds are excluded. If an update is running or another dialog is open when the check finishes, the result appears beside the version instead of in a new window. Check again when you are done to open the release link. Finish any active updates, close the app and replace the executable to upgrade.
 
 ### Scanning your PC
 
@@ -107,7 +107,7 @@ The updater does not change launcher manifests or download game files. The launc
 ## What the indicators mean
 
 - **Update** outside Games means WinGet or Windows Update offered an upgrade. WinGet uses the configured winget catalog and its refresh policy. The app requests the exact ID and offered version. Packages with additional agreements or prompts may need manual installation. Windows updates are checked again by identity and revision before installation.
-- **Review** indicates a newer publisher release outside automatic coverage or an uncertain installed version. Check the appropriate vendor app or site. Direct comparisons use stable releases of Chrome, Firefox, PowerShell, GitHub CLI, PowerToys and uv where recognized. Windows 11 GeForce checks use NVIDIA Game Ready releases. ASRock checks use supported retail board product pages. These checks never download installers directly.
+- **Review** indicates a newer publisher release outside automatic coverage or an uncertain installed version. Check the appropriate vendor app or site. Chrome is compared with the version offered to most users, so early staged rollouts are not flagged. Direct comparisons use stable releases of Chrome, Firefox, PowerShell, GitHub CLI, PowerToys and uv where recognized. Windows 11 GeForce checks use NVIDIA Game Ready releases. ASRock checks use supported retail board product pages. These checks never download installers directly.
 - **Checked** means the matched source reported no newer version. Catalog delays, staged releases and alternate channels can affect results.
 - **Inventory** means a local record. Windows Update offers appear separately. The app cannot determine currency for every device, firmware image or application. Multiple registrations, devices and packages can represent the same product. Portable apps and some patches may be absent.
 

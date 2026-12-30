@@ -410,13 +410,22 @@ static class Scanner
 
     // Direct stable-channel checks never supply executable URLs.
     static readonly (string Id, string Url, Func<JsonElement, string?> Read)[] feeds = [
-        ("Google.Chrome","https://versionhistory.googleapis.com/v1/chrome/platforms/win64/channels/stable/versions?pageSize=1",j=>j.GetProperty("versions")[0].GetProperty("version").GetString()),
+        ("Google.Chrome","https://versionhistory.googleapis.com/v1/chrome/platforms/win64/channels/stable/versions/all/releases?filter=endtime=none",ChromeRelease),
         ("Mozilla.Firefox","https://product-details.mozilla.org/1.0/firefox_versions.json",j=>j.GetProperty("LATEST_FIREFOX_VERSION").GetString()),
         ("Microsoft.PowerShell","https://api.github.com/repos/PowerShell/PowerShell/releases/latest",j=>j.GetProperty("tag_name").GetString()),
         ("GitHub.cli","https://api.github.com/repos/cli/cli/releases/latest",j=>j.GetProperty("tag_name").GetString()),
         ("Microsoft.PowerToys","https://api.github.com/repos/microsoft/PowerToys/releases/latest",j=>j.GetProperty("tag_name").GetString()),
         ("astral-sh.uv","https://api.github.com/repos/astral-sh/uv/releases/latest",j=>j.GetProperty("tag_name").GetString()),
     ];
+    // Chrome lists early rollouts beside the release most people receive. Prefer the newest version
+    // offered to at least half of users, or the widest rollout if none has reached that.
+    internal static string? ChromeRelease(JsonElement json) => json.GetProperty("releases").EnumerateArray()
+        .Select(x => (Version: Version.Parse(x.GetProperty("version").GetString()!),
+            Share: x.TryGetProperty("fraction", out var share) ? share.GetDouble() : 0))
+        .Where(x => x.Share > 0)
+        .OrderByDescending(x => Math.Min(x.Share, .5)).ThenByDescending(x => x.Version)
+        .Select(x => x.Version.ToString()).FirstOrDefault() ?? throw new InvalidDataException("Chrome has no active stable release.");
+
     public static async Task<List<string>> Publishers(List<Entry> list)
     {
         var gpu = Nvidia.Check(list);

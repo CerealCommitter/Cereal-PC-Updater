@@ -208,6 +208,17 @@ public partial class MainWindow
         Check(new Entry { IsClient = true, State = "Check Epic" }.DisplayState == "Check in app" &&
             new Entry { IsClient = true, State = "Check failed" }.DisplayState == "Check failed" &&
             new Entry { IsClient = true, State = "Stale check" }.DisplayState == "Stale check", "Unconfirmed client checks");
+        static string? Chrome(string releases)
+        {
+            using var json = JsonDocument.Parse("{\"releases\":[" + releases + "]}");
+            return Scanner.ChromeRelease(json.RootElement);
+        }
+        const string early = """{"version":"160.0.8195.45","fraction":0},{"version":"160.0.8195.44","fraction":0.005},{"version":"158.0.8127.110"},""";
+        Check(Chrome(early + """{"version":"159.0.8154.113","fraction":0.99},{"version":"159.0.8154.109","fraction":1}""") == "159.0.8154.113" &&
+            Chrome("""{"version":"9.0.0.1","fraction":0.5},{"version":"10.0.0.1","fraction":0.5}""") == "10.0.0.1" &&
+            Chrome("""{"version":"2.0.0.1","fraction":0.2},{"version":"1.0.0.1","fraction":0.4}""") == "1.0.0.1", "Chrome staged rollouts");
+        try { Chrome("""{"version":"1.0.0.1","fraction":0}"""); throw new Exception("Inactive Chrome release accepted"); }
+        catch (InvalidDataException) { }
         Note("Launcher version tests passed");
 
         const string game = """{"AppName":"sample","DisplayName":"Sample","AppVersionString":"1.0","InstallLocation":"C:\\Test"}""";
