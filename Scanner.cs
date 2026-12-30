@@ -420,12 +420,15 @@ static class Scanner
     // Chrome lists a fully published build beside staged rollouts, and each group has its own fractions.
     // Prefer the newest version at half or more of its group, which skips small early rollouts.
     // Google can take days to offer that build to every PC, so a match means Review, not a failed update.
-    internal static string? ChromeRelease(JsonElement json) => json.GetProperty("releases").EnumerateArray()
-        .Select(x => (Version: Version.Parse(x.GetProperty("version").GetString()!),
-            Share: x.TryGetProperty("fraction", out var share) ? share.GetDouble() : 0))
-        .Where(x => x.Share > 0)
+    internal static string? ChromeRelease(JsonElement json) => (json.TryGetProperty("releases", out var list) && list.ValueKind == JsonValueKind.Array
+            ? list.EnumerateArray() : Enumerable.Empty<JsonElement>())
+        .Select(x => (
+            Version: x.TryGetProperty("version", out var text) && text.ValueKind == JsonValueKind.String &&
+                Version.TryParse(text.GetString(), out var version) ? version : null,
+            Share: x.TryGetProperty("fraction", out var share) && share.ValueKind == JsonValueKind.Number ? share.GetDouble() : 0))
+        .Where(x => x.Version != null && x.Share > 0)
         .OrderByDescending(x => Math.Min(x.Share, .5)).ThenByDescending(x => x.Version)
-        .Select(x => x.Version.ToString()).FirstOrDefault() ?? throw new InvalidDataException("Chrome has no active stable release.");
+        .Select(x => x.Version!.ToString()).FirstOrDefault() ?? throw new InvalidDataException("Chrome has no active stable release.");
 
     public static async Task<List<string>> Publishers(List<Entry> list)
     {

@@ -330,8 +330,36 @@ public partial class MainWindow
         // PowerShell treats curly quotes as string delimiters. A path must never run as script.
         bool rejected = false;
         try { await SteamSession.VerifyPublisher("C:\\missing\\x\u2019; \u2019Valve\u2019; #"); }
-        catch (Exception ex) when (ex is not TimeoutException) { rejected = true; }
+        catch (Exception ex) when (ex is System.IO.IOException || ex.Message.Contains("SignatureCommandsBaseFileNotFound")) { rejected = true; }
         if (!rejected) throw new Exception("Quoted Steam path ran as script");
+        // Activity must scroll with the mouse wheel over its text, and labels must keep their own colour.
+        var saved = log.ToArray();
+        log.InsertRange(0, Enumerable.Range(0, 200).Select(i => $"Sample activity {i}"));
+        bool scrolled = false;
+        _ = Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+        {
+            var dialog = OwnedWindows.Cast<Window>().Single(x => x.Title == "Activity this session");
+            try
+            {
+                var text = ((Grid)((Grid)dialog.Content).Children[0]).Children.OfType<TextBox>().Single();
+                DependencyObject inner = text;
+                while (inner is not ScrollViewer) inner = VisualTreeHelper.GetChild(inner, 0);
+                ((UIElement)((ScrollViewer)inner).Content).RaiseEvent(new System.Windows.Input.MouseWheelEventArgs(
+                    System.Windows.Input.Mouse.PrimaryDevice, Environment.TickCount, -120) { RoutedEvent = MouseWheelEvent });
+                dialog.UpdateLayout();
+                scrolled = text.VerticalOffset > 0 && dialog.ActualHeight <= 651;
+            }
+            finally { dialog.Close(); }
+        }));
+        Activity();
+        log.Clear(); log.AddRange(saved);
+        if (!scrolled) throw new Exception("Activity does not scroll with the mouse wheel");
+        var label = new CheckBox { Content = "Sample", Resources = Resources };
+        var labelHost = new Window { Owner = this, Resources = Resources, Content = label, Width = 200, Height = 100, ShowInTaskbar = false };
+        labelHost.Show();
+        bool readable = label.Foreground is SolidColorBrush { Color: { R: 0x19, G: 0x23, B: 0x3B } };
+        labelHost.Close();
+        if (!readable) throw new Exception("Checkbox labels follow the system colour");
         // Use an isolated fixture window. Never inspect or invoke the user's launchers in diagnostics.
         int requested = 0, wrong = 0;
         var panel = new StackPanel();

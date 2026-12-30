@@ -842,6 +842,7 @@ public partial class MainWindow : Window
         {
             Text = string.Join("\n\n", log),
             IsReadOnly = true,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             TextWrapping = TextWrapping.Wrap,
             BorderThickness = new Thickness(0),
             Background = Brushes.Transparent,
@@ -881,7 +882,8 @@ public partial class MainWindow : Window
             configure?.Invoke(b);
             footer.Children.Add(b);
         }
-        var scroll = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        // A text box scrolls itself. Nesting it would swallow the mouse wheel.
+        var scroll = body is TextBox ? body : new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         // Consent stays visible above the buttons when the text has to scroll.
         var layout = TopToBottom(26, scroll, head, warning, scroll, consent, footer);
         foreach (Button button in footer.Children)

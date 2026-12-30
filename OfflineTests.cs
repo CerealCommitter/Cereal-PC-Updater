@@ -216,7 +216,8 @@ public partial class MainWindow
         const string early = """{"version":"160.0.8195.45","fraction":0},{"version":"160.0.8195.44","fraction":0.005},{"version":"158.0.8127.110"},""";
         Check(Chrome(early + """{"version":"159.0.8154.113","fraction":0.99},{"version":"159.0.8154.109","fraction":1}""") == "159.0.8154.113" &&
             Chrome("""{"version":"9.0.0.1","fraction":0.5},{"version":"10.0.0.1","fraction":0.5}""") == "10.0.0.1" &&
-            Chrome("""{"version":"2.0.0.1","fraction":0.2},{"version":"1.0.0.1","fraction":0.4}""") == "1.0.0.1", "Chrome staged rollouts");
+            Chrome("""{"version":"2.0.0.1","fraction":0.2},{"version":"1.0.0.1","fraction":0.4}""") == "1.0.0.1" &&
+            Chrome("""{"version":"bad","fraction":1},{"fraction":1},{"version":"3.0.0.1","fraction":null},{"version":"2.0.0.1","fraction":1}""") == "2.0.0.1", "Chrome staged rollouts");
         try { Chrome("""{"version":"1.0.0.1","fraction":0}"""); throw new Exception("Inactive Chrome release accepted"); }
         catch (InvalidDataException) { }
         Note("Launcher version tests passed");
