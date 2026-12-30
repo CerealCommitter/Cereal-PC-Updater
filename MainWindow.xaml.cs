@@ -79,6 +79,7 @@ public partial class MainWindow : Window
         Loaded += async (_, _) =>
         {
             if (!capture && !ConfirmAgreement(UserAgreement.FilePath)) { Close(); return; }
+            if (!capture) InitializeSteam();
             if (!offline) await Refresh();
             if (capture)
             {
@@ -177,7 +178,6 @@ public partial class MainWindow : Window
                 Close();
             }
         };
-        if (!capture) InitializeSteam();
         Closed += (_, _) => { skipScopes?.Cancel(); steamTimer.Stop(); gameActions.Cancel(); };
         Closing += (_, e) =>
         {
@@ -831,7 +831,7 @@ public partial class MainWindow : Window
             Title = title,
             Width = 555,
             SizeToContent = SizeToContent.Height,
-            MaxHeight = Math.Min(650, ActualHeight - 30),
+            MaxHeight = Math.Clamp(ActualHeight - 30, 260, 650),
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             ResizeMode = ResizeMode.NoResize,
             Background = Brushes.White,
@@ -839,10 +839,20 @@ public partial class MainWindow : Window
             FontSize = 14,
             Resources = Resources
         };
-        var dock = new DockPanel { Margin = new Thickness(26) };
+        // Added top to bottom so keyboards and screen readers follow the visual order.
+        var layout = new Grid { Margin = new Thickness(26) };
+        void AddRow(UIElement element, bool fill = false)
+        {
+            layout.RowDefinitions.Add(new RowDefinition { Height = fill ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
+            Grid.SetRow(element, layout.RowDefinitions.Count - 1);
+            layout.Children.Add(element);
+        }
         var head = PanelText(title); head.Foreground = ColorOf("#19233B"); head.FontSize = 22; head.LineHeight = 32; head.FontWeight = FontWeights.Bold;
-        DockPanel.SetDock(head, Dock.Top); dock.Children.Add(head);
-        if (warning != null) { DockPanel.SetDock(warning, Dock.Top); dock.Children.Add(warning); }
+        AddRow(head);
+        if (warning != null) AddRow(warning);
+        AddRow(new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }, fill: true);
+        // Stays visible above the buttons when the text has to scroll.
+        if (consent != null) AddRow(consent);
         var footer = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
         var cancel = Btn(confirm == null ? "Close" : cancelLabel, () => win.DialogResult = false);
         cancel.IsCancel = true;
@@ -855,16 +865,13 @@ public partial class MainWindow : Window
             configure?.Invoke(b);
             footer.Children.Add(b);
         }
-        DockPanel.SetDock(footer, Dock.Bottom); dock.Children.Add(footer);
-        // Stays visible above the buttons when the text has to scroll.
-        if (consent != null) { DockPanel.SetDock(consent, Dock.Bottom); dock.Children.Add(consent); }
+        AddRow(footer);
         foreach (Button button in footer.Children)
         {
             button.Margin = new Thickness(button == cancel ? 0 : 10, 6, 0, 0);
             if (alternate != null) button.Padding = new Thickness(9, 10, 9, 10);
         }
-        dock.Children.Add(new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
-        win.Content = new Grid { Background = Brushes.White, Children = { dock } };
+        win.Content = new Grid { Background = Brushes.White, Children = { layout } };
         return win.ShowDialog() == true;
     }
     void Open(string path, string? argument = null)

@@ -60,9 +60,10 @@ public partial class MainWindow
                 FontWeight = FontWeights.SemiBold,
                 Foreground = ColorOf("#19233B")
             },
-            Margin = new Thickness(0, 10, 8, 4),
-            TabIndex = 0
+            Margin = new Thickness(0, 10, 8, 4)
         };
+        // Focus starts on the checkbox, so let screen readers announce the terms with it.
+        System.Windows.Automation.AutomationProperties.SetHelpText(agree, string.Join(" ", panel.Children.OfType<TextBlock>().Select(x => x.Text)));
         agree.Loaded += (_, _) => agree.Focus();
         bool accepted = Dialog(AgreementTitle, panel, "Agree and continue", configure: button =>
         {

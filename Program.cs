@@ -13,6 +13,11 @@ static class Program
                 return BatchSession.Worker(args).GetAwaiter().GetResult();
             if (args is ["--check"])
             {
+                if (!UserAgreement.Accepted(UserAgreement.FilePath))
+                {
+                    File.WriteAllText("scan.local.txt", "Open Cereal PC Updater and accept the user agreement before running a scan.");
+                    return 1;
+                }
                 var items = Scanner.Local().GetAwaiter().GetResult();
                 Scanner.Merge(items, Scanner.Catalog().GetAwaiter().GetResult());
                 var issues = Scanner.Publishers(items).GetAwaiter().GetResult();
