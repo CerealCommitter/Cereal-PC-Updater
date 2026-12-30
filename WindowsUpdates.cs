@@ -1,0 +1,219 @@
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+
+namespace ComputerUpdater;
+
+// Windows Update Agent accepts Automation callbacks with a default dispatch method.
+// Poll the job for progress on the worker thread, never on the WPF dispatcher.
+[ComVisible(true), InterfaceType(ComInterfaceType.InterfaceIsIDispatch)]
+public interface IUpdateCallback
+{
+    [DispId(0)]
+    void Invoke(object job, object args);
+}
+
+[ComVisible(true), ClassInterface(ClassInterfaceType.None), ComDefaultInterface(typeof(IUpdateCallback))]
+public sealed class UpdateCallback : IUpdateCallback
+{
+    public void Invoke(object job, object args) { }
+}
+
+static class WindowsUpdates
+{
+    static dynamic Create(string progId) => Activator.CreateInstance(Type.GetTypeFromProgID(progId, true)!)!;
+    static dynamic Search(dynamic session, string filter)
+    {
+        dynamic searcher = session.CreateUpdateSearcher();
+        searcher.Online = true;
+        dynamic result = searcher.Search("IsInstalled=0 and IsHidden=0" + filter);
+        if ((int)result.ResultCode != 2) throw new Exception("Windows Update search incomplete.");
+        return result.Updates;
+    }
+    public static List<Entry> Check()
+    {
+        dynamic updates = Search(Create("Microsoft.Update.Session"), "");
+        var found = new List<Entry>();
+        for (int i = 0; i < updates.Count; i++)
+        {
+            dynamic u = updates.Item(i);
+            bool driver = (int)u.Type == 2;
+            string title = u.Title;
+            string id = u.Identity.UpdateID;
+            var row = new Entry
+            {
+                Name = title,
+                Group = driver ? "Drivers" : "Windows",
+                Maker = "Microsoft",
+                UpdateId = id + "." + u.Identity.RevisionNumber,
+                Source = "Windows Update • " + id,
+                Target = u.KBArticleIDs.Count > 0 ? "KB" + u.KBArticleIDs.Item(0) : "Revision " + u.Identity.RevisionNumber,
+                State = "Update"
+            };
+            if (driver)
+            {
+                row.Key = u.DriverHardwareID ?? "";
+                row.Maker = u.DriverManufacturer ?? "Windows Update";
+                row.Target = title.Split(" - ").Last();
+            }
+            found.Add(row);
+        }
+        return found;
+    }
+    public static void MatchDrivers(List<Entry> updates, List<Entry> local)
+    {
+        foreach (var row in updates.Where(x => x.Group == "Drivers" && x.Key != ""))
+            row.Current = local.FirstOrDefault(e => e.Group == "Drivers" &&
+                e.Key.Equals(row.Key, StringComparison.OrdinalIgnoreCase))?.Current ?? "";
+    }
+    internal static Window TermsWindow(string title, string terms)
+    {
+        var work = SystemParameters.WorkArea;
+        var window = new Window
+        {
+            Title = "Windows Update license terms",
+            Topmost = true,
+            WindowStartupLocation = WindowStartupLocation.CenterScreen,
+            Width = Math.Min(680, work.Width),
+            Height = Math.Min(580, work.Height),
+            FontSize = 14,
+            MinWidth = Math.Min(380, work.Width),
+            MinHeight = Math.Min(300, work.Height)
+        };
+        var panel = new DockPanel { Margin = new Thickness(20) };
+        var actions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 16, 0, 0)
+        };
+        var decline = new Button { Content = "Decline", IsCancel = true, IsDefault = true, Padding = new Thickness(16, 8, 16, 8) };
+        var accept = new Button
+        {
+            Content = "Accept and install",
+            IsEnabled = !string.IsNullOrWhiteSpace(terms),
+            Padding = decline.Padding,
+            Margin = new Thickness(10, 0, 0, 0)
+        };
+        decline.Click += (_, _) => window.DialogResult = false;
+        accept.Click += (_, _) => window.DialogResult = true;
+        actions.Children.Add(decline);
+        actions.Children.Add(accept);
+        DockPanel.SetDock(actions, Dock.Bottom);
+        panel.Children.Add(actions);
+        var heading = new TextBlock
+        {
+            Text = title,
+            TextWrapping = TextWrapping.Wrap,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxHeight = 74,
+            FontSize = 17,
+            FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 0, 0, 12)
+        };
+        DockPanel.SetDock(heading, Dock.Top);
+        panel.Children.Add(heading);
+        panel.Children.Add(new TextBox
+        {
+            Text = terms,
+            TextWrapping = TextWrapping.Wrap,
+            IsReadOnly = true,
+            Padding = new Thickness(10),
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        });
+        window.Content = panel;
+        return window;
+    }
+
+    static bool? AcceptTerms(string title, string terms)
+    {
+        if (string.IsNullOrWhiteSpace(terms)) return null;
+        bool? accepted = null;
+        var thread = new Thread(() =>
+        {
+            try { accepted = TermsWindow(title, terms).ShowDialog() == true; }
+            catch (Exception) { accepted = null; }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        return accepted;
+    }
+
+    internal static bool CallbackRejected(Exception ex) =>
+        ex.HResult is unchecked((int)0x80004002) or unchecked((int)0x80070057);
+
+    static dynamic RunJob(dynamic operation, bool download, InstallProgress progress)
+    {
+        var stage = progress.Stage = download ? "Downloading Windows update" : "Installing Windows update";
+        var callback = new UpdateCallback();
+        dynamic job;
+        try
+        {
+            job = download ? operation.BeginDownload(callback, callback, null) : operation.BeginInstall(callback, callback, null);
+        }
+        catch (Exception ex) when (CallbackRejected(ex))
+        {
+            // The provider rejected the callback before creating a job.
+            return download ? operation.Download() : operation.Install();
+        }
+        try
+        {
+            while (!(bool)job.IsCompleted)
+            {
+                try
+                {
+                    dynamic data = job.GetProgress();
+                    int percent = data.PercentComplete;
+                    if (percent is >= 0 and <= 100)
+                    {
+                        double received = download ? (double)data.CurrentUpdateBytesDownloaded : 0;
+                        double total = download ? (double)data.CurrentUpdateBytesToDownload : 0;
+                        string amount = total > 0 ? $"{received / 1048576:N1} / {total / 1048576:N1} MiB" : "";
+                        progress.Receive(new(stage, percent / 100d, amount, Received: received, Total: total));
+                    }
+                }
+                catch (Exception) { /* Optional telemetry cannot interrupt the active job. */ }
+                Thread.Sleep(500);
+            }
+            return download ? operation.EndDownload(job) : operation.EndInstall(job);
+        }
+        finally
+        {
+            try { job.CleanUp(); }
+            catch (COMException) { /* The final update result is authoritative. */ }
+        }
+    }
+
+    public static int Install(string token, InstallProgress progress)
+    {
+        var parts = token.Split('.');
+        if (parts.Length != 2 || !Guid.TryParse(parts[0], out var id) || !int.TryParse(parts[1], out var rev)) return 1;
+        dynamic session = Create("Microsoft.Update.Session");
+        dynamic installer = session.CreateUpdateInstaller();
+        if (installer.RebootRequiredBeforeInstallation) throw new RestartBeforeInstallException();
+        dynamic results = Search(session, $" and UpdateID='{id:D}' and RevisionNumber={rev}");
+        if (results.Count != 1) throw new Exception("Update no longer applicable. Scan again.");
+        dynamic update = results.Item(0);
+        if (!update.EulaAccepted)
+        {
+            progress.Stage = "Review Windows terms";
+            var accepted = AcceptTerms((string)update.Title, (string)update.EulaText);
+            if (accepted == null) throw new BatchSkippedException("Windows license terms could not be displayed.");
+            if (accepted == false)
+                throw new BatchSkippedException("Windows license terms were not accepted.", voluntary: true);
+            progress.Stage = "Preparing download";
+            update.AcceptEula();
+        }
+        dynamic collection = Create("Microsoft.Update.UpdateColl");
+        collection.Add(update);
+        dynamic downloader = session.CreateUpdateDownloader();
+        downloader.Updates = collection;
+        if ((int)RunJob(downloader, true, progress).ResultCode != 2) throw new Exception("Download failed.");
+        if (installer.RebootRequiredBeforeInstallation) throw new RestartBeforeInstallException();
+        installer.Updates = collection;
+        dynamic result = RunJob(installer, false, progress);
+        if ((int)result.ResultCode != 2) throw new Exception($"Installation failed (0x{(int)result.HResult:X8}).");
+        return result.RebootRequired ? 3010 : 0;
+    }
+}

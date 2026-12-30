@@ -1,0 +1,930 @@
+using System.Diagnostics;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.IO;
+using System.Windows.Media.Imaging;
+
+namespace ComputerUpdater;
+
+public partial class MainWindow : Window
+{
+    List<Entry> items = [], clients = [];
+    System.Collections.ObjectModel.ObservableCollection<Entry> visible = [];
+    readonly List<string> log = [];
+    readonly string[] groups = ["Overview", "Applications", "Drivers", "Windows", "Hardware", "Games"];
+    readonly string[] symbols = ["\uE80F", "\uECAA", "\uE950", "\uE8A9", "\uE7F4", "\uE7FC"];
+    const int LauncherTab = 3, GameUpdatesTab = 4;
+    bool OverviewStoreTab => group == 0 && tab is LauncherTab or GameUpdatesTab;
+    bool GamesView => groups[group] == "Games";
+    LegendaryConnection? legendary;
+    CancellationTokenSource? skipWindows, skipScopes;
+    Task<List<Entry>>? windowsSearch;
+    bool? showLaunchers;
+    string lastSuccess = "";
+
+    void LayoutLaunchers()
+    {
+        bool showMachine = ActualHeight >= 730;
+        MachineInfo.Visibility = showMachine ? Visibility.Visible : Visibility.Collapsed;
+        BrandLogo.Height = Math.Clamp(ActualHeight - (showMachine ? 668 : 606), 52, 134);
+        foreach (var link in Nav.Children.OfType<Button>().Concat(Tools.Children.OfType<Button>()))
+            link.Padding = SidebarPadding;
+        bool expanded = showLaunchers ?? ActualHeight >= 790;
+        LauncherCards.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+        LauncherCards.MaxHeight = Math.Clamp(ActualHeight - 530, 120, 350);
+        ToggleLaunchers.Content = expanded ? "Hide launchers" : "Show launchers";
+    }
+
+    void ToggleCards(object sender, RoutedEventArgs e)
+    {
+        showLaunchers = LauncherCards.Visibility != Visibility.Visible;
+        LayoutLaunchers();
+    }
+
+    Task<List<Entry>> WindowsSearch()
+    {
+        if (windowsSearch?.IsCompleted != false) windowsSearch = Task.Run(WindowsUpdates.Check);
+        return windowsSearch;
+    }
+    int group, tab;
+    bool busy = true;
+    int problems;
+    readonly bool capture;
+    static SolidColorBrush ColorOf(string hex) => new((Color)ColorConverter.ConvertFromString(hex));
+    static Button Btn(string label, Action action, bool primary = false)
+    {
+        var b = new Button { Content = label };
+        if (primary) { b.Background = ColorOf("#5346E6"); b.Foreground = Brushes.White; }
+        b.Click += (_, _) => action();
+        return b;
+    }
+    public MainWindow(bool capture = false, bool offline = false)
+    {
+        this.capture = capture;
+        InitializeComponent();
+        Title = UpdaterRelease.WindowTitle;
+        UpdaterVersion.Text = $"v{UpdaterRelease.Current}";
+        var area = SystemParameters.WorkArea;
+        MinHeight = Math.Min(MinHeight, area.Height);
+        Height = Math.Min(Height, area.Height);
+        Width = Math.Min(Width, area.Width);
+        SizeChanged += (_, _) => LayoutLaunchers();
+        PC.Text = Environment.MachineName;
+        Tools.Children.Add(Link("\uE77B", "Accounts", ManageAccounts));
+        Tools.Children.Add(Link("\uE9D9", "Activity", Activity));
+        Tools.Children.Add(Link("\uE946", "Scan coverage", Coverage));
+        Menu();
+        Loaded += async (_, _) =>
+        {
+            if (!offline) await Refresh();
+            if (capture)
+            {
+                if (!offline)
+                {
+                    if (busy || !Stamp.Text.StartsWith("Full scan") || !log.Any(x => x.Contains("WinGet •")) ||
+                        !log.Any(x => x.Contains("Direct publisher checks •")) || !log.Any(x => x.Contains("Windows Update •")))
+                    {
+                        File.WriteAllText("ui.local.txt", "Startup scan did not check all PC sources.");
+                        Application.Current.Shutdown(1);
+                        return;
+                    }
+                    var startup = string.Join(" • ", items.Where(x => x.IsClient).Select(x => $"{x.Store} {x.DisplayState}"));
+                    Note("Startup clients • " + startup);
+                    if (SteamClient is { StoreDetected: true } steam)
+                    {
+                        try
+                        {
+                            await SteamSession.VerifyPublisher(steam.Icon);
+                            var helper = Path.Combine(Path.GetDirectoryName(steam.Icon)!, @"bin\cef\cef.win64\steamwebhelper.exe");
+                            if (File.Exists(helper)) await SteamSession.VerifyPublisher(helper);
+                            Note($"Steam diagnostics • verified publisher, local interface {(SteamSession.Owner(steam.Icon) == 0 ? "closed" : "detected")}");
+                        }
+                        catch (Exception ex) { Note("Steam diagnostics • check failed (" + ex.GetType().Name + ")"); }
+                    }
+                    Note($"Additional launcher cards • {items.Concat(clients).Select(x => LauncherVersions.NameFor(x.Name)).Where(x => x != null).Distinct().Count()}");
+                    var applications = items.Where(x => x.Ready && x.Package != "").ToList();
+                    await Scanner.CheckScopes(applications);
+                    await Scanner.ScopedOffers("machine", MachineWinget.Resolve());
+                    Note($"Update scopes • {applications.Count(x => x.NeedsAdmin)} machine, {applications.Count(x => x.InstallScope == "user")} user, {applications.Count(x => x.InstallScope == "")} unknown");
+                    await RefreshGames();
+                }
+                var liveSummary = offline ? "Offline fixtures" :
+                    $"Live scan • {items.Count(x => x.Ready)} automatic, {UpdateCount(items.Count(IsGameUpdate), "game")}, {UpdateCount(items.Count(IsLauncherUpdate), "launcher")}, {problems} PC issues, {GameProblemCount} launcher issues";
+                var scanLines = log.Where(x => x.Contains("Launcher version •") || x.Contains("Steam diagnostics •") ||
+                    x.Contains("Additional launcher cards •") || x.Contains("Startup clients •") || x.Contains("Library size") ||
+                    x.Contains("Inventory •") || x.Contains("applicable updates") || x.Contains("WinGet •") && x.EndsWith(" upgrades") ||
+                    x.Contains("Direct publisher checks •") || x.Contains("Update scopes •")).ToArray();
+                log.Clear();
+                // Render only sample rows so diagnostic images are safe to share.
+                PC.Text = "Sample PC";
+                OS.Text = "Windows 11";
+                items = Samples();
+                SampleLauncherVersions();
+                clients = [new() { Name = "Ubisoft Connect", Group = "Client" }, new() { Name = "Xbox", Group = "Client" }];
+                problems = 0;
+                gameIssues.Clear();
+                steamRunning = true;
+                pcTime = gameTime = DateTime.Now;
+                ShowSummary();
+                await Task.Delay(300);
+                void CaptureView(string filename, FrameworkElement? view = null)
+                {
+                    view ??= (FrameworkElement)Content;
+                    view.UpdateLayout();
+                    var bmp = new RenderTargetBitmap((int)view.ActualWidth, (int)view.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+                    bmp.Render(view);
+                    var png = new PngBitmapEncoder();
+                    png.Frames.Add(BitmapFrame.Create(bmp));
+                    using var file = File.Create(filename);
+                    png.Save(file);
+                }
+                CaptureView("view.local.png");
+                tab = LauncherTab;
+                ShowSummary();
+                CaptureView("launchers.local.png");
+                tab = 0;
+                group = 5;
+                steamOptions = new();
+                ShowSummary();
+                await Task.Delay(150);
+                CaptureView("games.local.png");
+                Width = MinWidth;
+                Height = MinHeight;
+                await Task.Delay(200);
+                CaptureView("compact.local.png");
+                steamOptions = new();
+                Width = 1250;
+                Height = 840;
+                group = 0;
+                items = Samples();
+                ShowSummary();
+                await Task.Delay(100);
+                try
+                {
+                    await BatchTests((file, view) => CaptureView(file, view));
+                    await InstallProgressTests(view => CaptureView("app-progress.local.png", view));
+                    await SteamProgressTests(view => CaptureView("progress.local.png", view));
+                    await GameControlTests();
+                    SmokeTests();
+                    File.WriteAllLines("ui.local.txt", new[] { "UI smoke tests passed", liveSummary }.Concat(scanLines)
+                        .Concat(log.Where(line => line.Contains("tests passed") || line.Contains("separation passed") || line.Contains("confirmed only"))));
+                }
+                catch (Exception ex) { File.WriteAllText("ui.local.txt", ex.Message); Application.Current.Shutdown(1); return; }
+                Close();
+            }
+        };
+        if (!capture) InitializeSteam();
+        Closed += (_, _) => { skipScopes?.Cancel(); steamTimer.Stop(); gameActions.Cancel(); };
+        Closing += (_, e) =>
+        {
+            if (installView == null) return;
+            e.Cancel = true;
+            installView.Show();
+            installView.OfferStop();
+        };
+    }
+    Thickness SidebarPadding => ActualHeight < 680 ? new(12, 7, 10, 7) : new(12, 9, 10, 9);
+    Button Link(string glyph, string title, Action action, bool active = false, string count = "")
+    {
+        var b = Btn("", action);
+        if (count != "") b.ToolTip = $"{count} inventory records";
+        b.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        b.Padding = SidebarPadding;
+        b.Margin = new Thickness(0, 2, 0, 2);
+        b.BorderBrush = Brushes.Transparent;
+        b.Background = active ? ColorOf("#EFEDFF") : Brushes.Transparent;
+        b.Foreground = ColorOf(active ? "#5142DC" : "#57657F");
+        var panel = new DockPanel();
+        var number = new TextBlock { Text = count, FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Opacity = .76 };
+        DockPanel.SetDock(number, Dock.Right);
+        panel.Children.Add(number);
+        panel.Children.Add(new TextBlock { Text = glyph, FontFamily = new("Segoe MDL2 Assets"), FontSize = 16, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) });
+        panel.Children.Add(new TextBlock { Text = title });
+        b.Content = panel;
+        return b;
+    }
+    void Menu()
+    {
+        Heading.Text = groups[group];
+        Table.Columns[0].Visibility = GamesView || OverviewStoreTab ? Visibility.Collapsed : Visibility.Visible;
+        ScanLabel.Text = GamesView ? "Refresh games" : "Scan for updates";
+        if (!busy && GamesView) GameHeader();
+        Nav.Children.Clear();
+        for (int i = 0; i < groups.Length; i++)
+        {
+            var n = i;
+            Nav.Children.Add(Link(symbols[i], groups[i], () => { group = n; storeFilter = ""; tab = 0; Query.Clear(); if (busy) { Menu(); Filter(); } else ShowSummary(); }, group == i,
+                i == 0 ? "" : (groups[n] == "Games" ? items.Count(IsLibraryGame) : items.Count(x => x.Group == groups[n])).ToString()));
+        }
+        Tabs.Children.Clear();
+        foreach (var label in TabLabels())
+        {
+            int n = Tabs.Children.Count;
+            var b = Btn(label, () => { tab = n; Menu(); Filter(); });
+            b.Padding = new Thickness(group == 0 ? 7 : 10, 8, group == 0 ? 7 : 10, 8);
+            b.Background = n == tab ? ColorOf("#EEEDFF") : Brushes.Transparent;
+            b.Foreground = ColorOf(n == tab ? "#5143D8" : "#66738D");
+            b.BorderBrush = Brushes.Transparent;
+            Tabs.Children.Add(b);
+        }
+    }
+    List<string> TabLabels()
+    {
+        var category = items.Where(InGroup).ToList();
+        int available = GamesView ? category.Count(IsGameUpdate) : category.Count(x => x.Ready);
+        var labels = new List<string> { GamesView ? "All games" : "All items", (GamesView ? "Updates" : "Automatic") + $"  {available}", $"Review  {category.Count(x => x.NeedsReview)}" };
+        if (group == 0)
+        {
+            labels.Add($"Launchers  {category.Count(IsLauncherUpdate)}");
+            labels.Add($"Games  {category.Count(IsGameUpdate)}");
+        }
+        return labels;
+    }
+    bool InGroup(Entry e) => group == 0 || (e.Group == groups[group] && (!GamesView || (IsLibraryGame(e) && (storeFilter == "" || e.Store == storeFilter))));
+    void SearchChanged(object sender, TextChangedEventArgs args) { if (Table != null) Filter(); }
+    void Filter(bool incremental = false)
+    {
+        Hint.Visibility = Query.Text.Length == 0 ? Visibility.Visible : Visibility.Hidden;
+        var matches = items.Where(x => InGroup(x) && (tab switch
+        {
+            1 => GamesView ? IsGameUpdate(x) : x.Ready,
+            2 => x.NeedsReview,
+            LauncherTab => IsLauncherUpdate(x),
+            GameUpdatesTab => IsGameUpdate(x),
+            _ => true
+        }) &&
+            $"{x.Name} {x.Maker} {x.Current} {x.Package} {x.Target} {x.Group} {x.State} {x.DisplayState} {x.Policy} {x.PublisherVersion}".Contains(Query.Text.Trim(), StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(x => x.Ready).ThenByDescending(x => x.LauncherUpdate || x.ClientUpdate).ThenByDescending(x => x.IsClient)
+            .ThenByDescending(x => x.NeedsReview).ThenBy(x => x.Name).ToList();
+        if (incremental)
+        {
+            var desired = matches.ToHashSet();
+            foreach (var removed in visible.Where(x => !desired.Contains(x)).ToArray()) visible.Remove(removed);
+            foreach (var added in matches.Except(visible).ToList()) visible.Add(added);
+        }
+        else Table.ItemsSource = visible = new(matches);
+        Empty.Text = visible.Count > 0 ? "" : busy ? "Scanning…" : Query.Text != "" ? "No matching items" :
+            tab == LauncherTab ? "No pending launcher updates" :
+            tab == GameUpdatesTab || (GamesView && tab == 1) ? "No pending game updates" : "No matching items";
+        Selection();
+    }
+    void Selection()
+    {
+        int n = items.Count(x => x.Chosen && x.Ready);
+        Selected.Visibility = OverviewStoreTab ? Visibility.Collapsed : Visibility.Visible;
+        Count.Text = OverviewStoreTab ? $"{visible.Count:N0} shown" :
+            $"{visible.Count:N0} items shown   ·   {n} selected across all categories";
+        Count.ToolTip = Count.Text;
+        Selected.Content = n == 0 ? "Update selected" : $"Update selected ({n})";
+        Selected.IsEnabled = !busy && n > 0;
+        if (GamesView)
+        {
+            var updates = SteamCandidates();
+            bool advanced = SteamClient?.StoreDetected == true && storeFilter != GameStores.Epic;
+            string hint = !advanced ? "Use Update on each game" : storeFilter == "" && visible.Any(x => x.Store == GameStores.Epic && IsGameUpdate(x))
+                ? "Steam batches only. Update Epic games individually." : steamOptions.Enabled ? steamStatus : "Direct Steam updates require Advanced mode";
+            Count.Text = $"{visible.Count} shown   ·   {hint}";
+            Count.ToolTip = Count.Text;
+            Selected.Content = advanced ? $"Update Steam games ({updates.Count})" : "Update individually";
+            Selected.IsEnabled = !busy && advanced && updates.Count > 0;
+        }
+        SelectAll.IsEnabled = visible.Any(x => x.Ready);
+        SelectAll.IsChecked = SelectAll.IsEnabled && visible.All(x => !x.Ready || x.Chosen);
+    }
+    void Toggle(object sender, RoutedEventArgs e) => Selection();
+    void SelectVisible(object sender, RoutedEventArgs e)
+    {
+        foreach (var x in visible.Where(x => x.Ready)) x.Chosen = SelectAll.IsChecked == true;
+        Table.Items.Refresh(); Selection();
+    }
+    void Status(string title, string detail, string action, bool working)
+    {
+        busy = working;
+        if (lastResults != null) lastResults.Retry.IsEnabled = !working;
+        GameLink.Visibility = Visibility.Collapsed;
+        GamePanel.Visibility = GamesView && !working ? Visibility.Visible : Visibility.Collapsed;
+        Hero.Visibility = GamePanel.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+        Summary.Text = title; Description.Text = detail; Description.ToolTip = detail;
+        Progress.Visibility = working ? Visibility.Visible : Visibility.Collapsed;
+        Action.Content = working && installView != null ? "View progress" : action;
+        Scan.IsEnabled = !working;
+        Action.IsEnabled = !working || installView != null;
+        Selection();
+    }
+    void Note(string text) => log.Insert(0, $"{DateTime.Now:T}    {text}");
+    void Issue(string source, Exception ex) { problems++; Note(source + " • " + ex.Message); }
+    async Task<bool> Refresh()
+    {
+        problems = 0;
+        lastSuccess = "";
+        Stamp.Text = "Full scan in progress…";
+        Status("Scanning for updates", "Checking apps, Windows, drivers, hardware and game libraries…", "Scanning…", true);
+        var elapsed = Stopwatch.StartNew();
+        var inventory = Scanner.Local();
+        var connection = legendary;
+        var games = Task.Run(() => GameStores.Scan(connection));
+        using var skip = new CancellationTokenSource();
+        skipWindows = skip;
+        var windows = WindowsSearch();
+        void OfferSkip()
+        {
+            Action.Content = skip.IsCancellationRequested ? "Windows check skipped" : "Skip Windows check";
+            Action.IsEnabled = !skip.IsCancellationRequested && !windows.IsCompleted;
+            if (windows.IsCompleted && !skip.IsCancellationRequested) Action.Content = "Scanning…";
+        }
+        OfferSkip();
+        _ = windows.ContinueWith(t =>
+        {
+            _ = t.Exception;
+            if (skipWindows == skip) OfferSkip();
+        }, TaskScheduler.FromCurrentSynchronizationContext());
+        var catalogTask = Scanner.Catalog();
+        List<Entry> local = [];
+        try { local = await inventory; } catch (Exception ex) { Issue("Inventory", ex); }
+        foreach (var warning in local.Where(x => x.Group == "Warning")) Issue(warning.Name, new Exception(warning.Current));
+        clients = local.Where(x => x.Group == "Client").ToList();
+        local.RemoveAll(x => x.Group is "Client" or "Warning");
+        var releases = LauncherVersions.Check(local, false);
+        OS.Text = local.Find(x => x.Key == "OS")?.Name.Replace("Microsoft ", "") ?? "This PC";
+        Status("Checking online sources", "Comparing app versions and looking for Windows and driver updates…", "Scanning…", true);
+        OfferSkip();
+        bool catalogLoaded = false, windowsChecked = false;
+        try
+        {
+            var catalog = await catalogTask;
+            var merged = local.ToList();
+            Scanner.Merge(merged, catalog);
+            local = merged;
+            catalogLoaded = true;
+        }
+        catch (Exception ex) { Issue("WinGet", ex); }
+        foreach (var error in await Scanner.Publishers(local)) Issue("Publisher", new Exception(error));
+        Note($"Direct publisher checks • {local.Count(x => x.PublisherVersion != "")} versions received");
+        try
+        {
+            skip.Token.ThrowIfCancellationRequested();
+            var wu = await windows.WaitAsync(TimeSpan.FromSeconds(120), skip.Token);
+            WindowsUpdates.MatchDrivers(wu, local);
+            local.AddRange(wu);
+            windowsChecked = true;
+            Note($"Windows Update • {wu.Count} applicable updates");
+        }
+        catch (OperationCanceledException) { Issue("Windows Update", new Exception("Check skipped. Scan again to retry.")); }
+        catch (TimeoutException) { Issue("Windows Update", new Exception("Search timed out. Scan again to retry.")); }
+        catch (Exception ex) { Issue("Windows Update", ex); }
+        finally { skipWindows = null; Action.IsEnabled = false; Action.Content = "Scanning…"; }
+        ApplyLauncherReleases(await releases);
+        if (catalogLoaded) Note($"WinGet • {local.Count(x => x.Ready && x.Package != "")} upgrades");
+        AddGames(local, await games);
+        items = local;
+        Note($"Inventory • {items.Count} records in {elapsed.Elapsed.TotalSeconds:N1}s");
+        pcTime = DateTime.Now;
+        if (installView == null) ShowSummary();
+        return windowsChecked;
+    }
+
+    static string UpdateCount(int count, string kind) => $"{count} {kind} update{(count == 1 ? "" : "s")}";
+
+    void ShowSummary(bool steamOnly = false)
+    {
+        int n = items.Count(x => x.Ready && InGroup(x));
+        int review = items.Count(x => x.NeedsReview && InGroup(x));
+        int games = items.Count(IsGameUpdate), launchers = items.Count(IsLauncherUpdate);
+        bool hasStoreUpdates = games + launchers > 0;
+        string shortcut = games > 0 ? "View game updates" : "View launcher updates";
+        string breakdown = UpdateCount(games, "game") + "   •   " + UpdateCount(launchers, "launcher");
+        int issues = GamesView ? GameProblemCount : problems + (group == 0 ? GameProblemCount : 0);
+        var when = GamesView ? gameTime : pcTime;
+        Stamp.Text = (GamesView ? "Library refresh" : "Full scan") +
+            $"   ·   {when:G}" + (issues > 0 ? $"   ·   {issues} issue{(issues == 1 ? "" : "s")} in Activity" : "");
+        if (!GamesView && lastSuccess != "") Stamp.Text = lastSuccess + "   ·   " + Stamp.Text;
+        if (GamesView) Status("", "", "", false);
+        else
+        {
+            var scope = group == 0 ? "PC" : groups[group];
+            var detail = $"{review} to review" + (group == 0 ? "   •   " + breakdown : "") +
+                (issues > 0 ? "   •   Check incomplete" : "");
+            if (n > 0)
+                Status($"{n} automatic update{(n == 1 ? "" : "s")}", detail,
+                    group == 0 ? $"Update all on PC ({n})" : $"Update {scope} ({n})", false);
+            else if (group == 0 && hasStoreUpdates)
+                Status("Updates available", breakdown, shortcut, false);
+            else Status(issues > 0 ? "Scan incomplete" : "No automatic updates found", detail,
+                review > 0 ? "Review items" : "Scan again", false);
+            if (group == 0 && hasStoreUpdates && n > 0)
+            {
+                GameLink.Content = $"{shortcut} ({(games > 0 ? games : launchers)})";
+                GameLink.Visibility = Visibility.Visible;
+            }
+        }
+        if (steamOnly)
+        {
+            var labels = TabLabels();
+            for (int i = 0; i < labels.Count; i++) ((Button)Tabs.Children[i]).Content = labels[i];
+            if (GamesView) GameHeader(countsOnly: true);
+            Filter(incremental: true);
+        }
+        else { Menu(); Filter(); }
+    }
+
+    void ViewStoreUpdates(object sender, RoutedEventArgs e)
+    {
+        bool games = items.Any(IsGameUpdate);
+        group = games ? 5 : 0;
+        storeFilter = "";
+        tab = games ? 1 : LauncherTab;
+        Query.Clear();
+        ShowSummary();
+    }
+
+    async void ScanClick(object sender, RoutedEventArgs e)
+    {
+        if (busy) return;
+        if (GamesView) { await RefreshGames(); return; }
+        await Refresh();
+    }
+
+    void ActionClick(object sender, RoutedEventArgs e)
+    {
+        if (launcherWait != null)
+        {
+            Action.IsEnabled = false;
+            Action.Content = "Stopping…";
+            launcherWait.Cancel();
+            return;
+        }
+        if (skipScopes != null) { skipScopes.Cancel(); return; }
+        if (skipWindows != null)
+        {
+            if (windowsSearch?.IsCompleted == true) return;
+            skipWindows.Cancel();
+            Action.IsEnabled = false;
+            Action.Content = "Windows check skipped";
+            return;
+        }
+        if (installView != null)
+        {
+            installView.Show();
+            return;
+        }
+        if (busy || GamesView) return;
+        var automatic = items.Where(x => InGroup(x) && x.Ready).ToList();
+        if (automatic.Count > 0) Apply(automatic);
+        else if (group == 0 && (items.Any(IsGameUpdate) || items.Any(IsLauncherUpdate))) ViewStoreUpdates(sender, e);
+        else if (items.Any(x => InGroup(x) && x.NeedsReview)) { tab = 2; Query.Clear(); Menu(); Filter(); }
+        else ScanClick(sender, e);
+    }
+
+    void SelectedClick(object sender, RoutedEventArgs e)
+    {
+        if (busy) return;
+        if (GamesView && SteamClient?.StoreDetected == true && storeFilter != GameStores.Epic) ChooseSteamUpdates(SteamCandidates());
+        else if (GamesView) return;
+        else Apply(items.Where(x => x.Chosen && x.Ready).ToList());
+    }
+
+    async void ManageAccounts()
+    {
+        if (busy) return;
+        bool refresh = Accounts();
+        if (refresh && !busy) await RefreshGames();
+    }
+
+    async Task RefreshGames()
+    {
+        Status("Refreshing games", "Reading launcher versions and game manifests…", "Scanning…", true);
+        var connection = legendary;
+        var releases = LauncherVersions.Check(items, true);
+        var games = await Task.Run(() => GameStores.Scan(connection));
+        ApplyLauncherReleases(await releases);
+        ReplaceGames(games);
+    }
+
+    void ReplaceGames(List<Entry> games)
+    {
+        items.RemoveAll(x => x.Group == "Games");
+        AddGames(items, games);
+        ShowSummary();
+    }
+    void UpdateRow(object sender, RoutedEventArgs e)
+    {
+        if (!busy && sender is Button { DataContext: Entry { Ready: true } item } && items.Contains(item))
+            Apply([item]);
+    }
+    bool installing => installView != null;
+    async void Apply(List<Entry> batch, Window? retryFrom = null)
+    {
+        if (busy || batch.Count == 0 || batch.Any(x => !x.Ready)) return;
+        if (batch.Count == 1) batch[0].InstallScope = "";
+        retryFrom?.Hide();
+        try
+        {
+            if (!capture && batch.Count > 1 && batch.Any(x => x.UpdateId == ""))
+            {
+                using var skip = new CancellationTokenSource();
+                skipScopes = skip;
+                Status("Checking update permissions", "Identifying administrator and user installations…", "Checking…", true);
+                try
+                {
+                    Action.IsEnabled = true;
+                    Action.Content = "Cancel check";
+                    await Scanner.CheckScopes(batch, skip.Token);
+                }
+                catch (Exception) when (skip.IsCancellationRequested)
+                {
+                    Note("Update permission check canceled.");
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    Note("Update permissions • " + ex.Message);
+                    // Unknown scopes stay disabled. Independent Windows offers remain eligible.
+                }
+                finally { skipScopes = null; if (IsLoaded) ShowSummary(); }
+                if (skip.IsCancellationRequested || !IsLoaded) return;
+            }
+            batch = batch.OrderByDescending(x => x.NeedsAdmin).ThenBy(x => x.UpdateId != "").ToList();
+            if (!ConfirmUpdates(batch)) return;
+            retryFrom?.Close();
+            retryFrom = null;
+        }
+        finally
+        {
+            if (IsLoaded && retryFrom != null && OwnedWindows.Cast<Window>().Contains(retryFrom))
+            {
+                retryFrom.Show();
+                retryFrom.Activate();
+            }
+        }
+        if (capture) return;
+        using var session = new BatchSession(batch);
+        await RunUpdates(batch, session.Install, Scanner.Catalog, session);
+    }
+
+    bool ConfirmUpdates(List<Entry> batch)
+    {
+        string caution = "Save your work first. Installers may close apps, require a restart or need a new license." +
+            (lastResults == null ? "" : "\nStarting this update will replace the previous results window. Its summary stays in Activity.");
+        static string DescriptionOf(Entry x) => $"{x.Name}   •   {x.Installed} → {x.Target}\n{(x.Package != "" ? x.Package : x.Source.Split('\n')[0])}";
+        if (batch.Count == 1)
+            return Dialog("Confirm updates", PanelText(caution + "\n\n" + DescriptionOf(batch[0]) +
+                (batch[0].NeedsAdmin ? "\nAdministrator approval required." : "")), "Install update");
+
+        var body = new StackPanel();
+        var message = new StackPanel();
+        var headline = new TextBlock { FontWeight = FontWeights.SemiBold, Foreground = ColorOf("#834509") };
+        var detail = PanelText("");
+        detail.Margin = new Thickness(0, 4, 0, 0);
+        message.Children.Add(headline);
+        message.Children.Add(detail);
+        var warning = new Border
+        {
+            Child = message,
+            Background = ColorOf("#FFF5E6"),
+            BorderBrush = ColorOf("#F5D4A3"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(14, 10, 14, 10),
+            Margin = new Thickness(0, 0, 0, 12)
+        };
+        var selected = new HashSet<Entry>();
+        Button? install = null;
+        void Sync()
+        {
+            int admin = selected.Count(x => x.NeedsAdmin);
+            headline.Text = admin > 0 ? "One Windows approval for this batch" : "No administrator updates selected";
+            detail.Text = (admin > 0
+                ? $"Cereal PC Updater will request administrator approval only once. This covers {admin} {(admin == 1 ? "update" : "updates")} marked Administrator. Declining skips those updates."
+                : "Cereal PC Updater won’t request administrator approval.") + " Individual installers may still show prompts.";
+            if (install == null) return;
+            install.Content = $"Install {selected.Count}";
+            install.IsEnabled = selected.Count > 0;
+        }
+        body.Children.Add(PanelText(caution));
+        foreach (var group in batch.GroupBy(x => x.NeedsAdmin ? "Administrator" : x.InstallScope == "user" ? "Your account" : "Will be skipped"))
+        {
+            bool eligible = group.Key != "Will be skipped";
+            var all = new CheckBox
+            {
+                Content = $"{group.Key} ({group.Count()})",
+                IsEnabled = eligible,
+                IsChecked = eligible,
+                FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(0, 5, 0, 8)
+            };
+            body.Children.Add(all);
+            if (!eligible) body.Children.Add(PanelText("WinGet couldn’t confirm the installation scope. Scan again or update these apps individually."));
+            var boxes = new List<CheckBox>();
+            foreach (var entry in group)
+            {
+                var label = PanelText(DescriptionOf(entry));
+                label.FontSize = 13;
+                label.Margin = new Thickness(0, 0, 0, 8);
+                label.MaxWidth = 405;
+                var box = new CheckBox { Content = label, IsEnabled = eligible, IsChecked = eligible, Margin = new Thickness(20, 0, 0, 0) };
+                if (eligible) selected.Add(entry);
+                boxes.Add(box);
+                body.Children.Add(box);
+                box.Checked += (_, _) => { selected.Add(entry); all.IsChecked = boxes.All(b => b.IsChecked == true); Sync(); };
+                box.Unchecked += (_, _) => { selected.Remove(entry); all.IsChecked = false; Sync(); };
+            }
+            all.Click += (_, _) =>
+            {
+                bool value = all.IsChecked == true;
+                foreach (var box in boxes) box.IsChecked = value;
+            };
+        }
+        if (!Dialog("Confirm updates", body, "Install", warning, b => { install = b; Sync(); })) return false;
+        batch.RemoveAll(x => !selected.Contains(x));
+        return batch.Count > 0;
+    }
+
+    async Task RunUpdates(List<Entry> batch, Func<Entry, InstallProgress, Task<bool>> install, Func<Task<string>> catalog,
+        BatchSession? session = null, Func<Entry, CancellationToken, Task<AppDecision>>? prepare = null)
+    {
+        using var lifetime = tracking = new CancellationTokenSource();
+        lastResults?.Window.Close();
+        var view = installView = new InstallProgressView(this, batch);
+        lastSuccess = "";
+        stopAfterCurrent = false;
+        var succeeded = new List<Entry>();
+        bool blocked = false, initiated = false, uncertainInstaller = false;
+        var restart = new HashSet<Entry>();
+        void Review(Entry item, string reason)
+        {
+            Scanner.Unconfirmed(item, reason);
+            view.Problem(item, restart.Contains(item) ? "Restart required" : "Check version", reason);
+        }
+        try
+        {
+            for (int i = 0; i < batch.Count; i++)
+            {
+                var entry = batch[i];
+                view.Start(entry);
+                bool dispatched = false;
+                try
+                {
+                    if (entry.Package != "" && (session?.Available(entry) ?? true))
+                    {
+                        var decision = prepare != null ? await prepare(entry, lifetime.Token) :
+                            capture ? AppDecision.Proceed : await PrepareApplication(entry, view, lifetime.Token);
+                        await view.Decision;
+                        lifetime.Token.ThrowIfCancellationRequested();
+                        if (decision != AppDecision.Proceed)
+                        {
+                            stopAfterCurrent |= decision == AppDecision.Cancel;
+                            if (!stopAfterCurrent && session != null) await session.Skip(entry);
+                            var reason = decision == AppDecision.Cancel ? "Canceled before installation." : "You chose to skip this app.";
+                            view.Problem(entry, "Skipped", reason, retryable: true, voluntary: true);
+                            Note($"Skipped • {entry.Name} • {reason}");
+                            if (!stopAfterCurrent) continue;
+                            var stopped = decision == AppDecision.Cancel ? "Queue canceled." : "Queue stopped.";
+                            foreach (var remaining in batch.Skip(i + 1))
+                                view.Problem(remaining, "Skipped", stopped, retryable: true, voluntary: true);
+                            break;
+                        }
+                    }
+                    dispatched = true;
+                    try
+                    {
+                        if (await InstallOne(entry, view, install)) restart.Add(entry);
+                    }
+                    catch (RestartInitiatedException)
+                    {
+                        initiated = true;
+                        restart.Add(entry);
+                    }
+                    succeeded.Add(entry);
+                    view.Installed(entry);
+                    Note($"Installer completed • {entry.Name} {entry.Target}");
+                }
+                catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
+                {
+                    uncertainInstaller = dispatched;
+                    if (dispatched) Review(entry, "Tracking stopped. The installer may still be running. Check before retrying.");
+                    else view.Problem(entry, "Skipped", "Stopped before installation.", retryable: true, voluntary: true);
+                    Note($"Stopped waiting • {entry.Name}");
+                }
+                catch (InstallationUnknownException ex)
+                {
+                    uncertainInstaller = true;
+                    stopAfterCurrent = true;
+                    Review(entry, ex.Message);
+                    Note($"Unconfirmed • {entry.Name} • {ex.Message}");
+                }
+                catch (BatchSkippedException ex)
+                {
+                    view.Problem(entry, "Skipped", ex.Message, retryable: ex.Voluntary || entry.NeedsAdmin, voluntary: ex.Voluntary);
+                    Note($"Skipped • {entry.Name} • {ex.Message}");
+                }
+                catch (RestartBeforeInstallException ex)
+                {
+                    blocked = true;
+                    view.Problem(entry, "Skipped", ex.Message);
+                    Note($"Restart needed • {entry.Name} • {ex.Message}");
+                }
+                catch (Exception ex)
+                {
+                    if (!dispatched && session != null) await session.Skip(entry);
+                    var explanation = ex is BatchInstallException helper ? helper.Explanation :
+                        await Task.Run(() => UpdateErrors.Explain(entry, ex.Message));
+                    view.Problem(entry, "Failed", explanation, retryable: true);
+                    Note($"Failed • {entry.Name} • {explanation}\n{ex.Message}");
+                }
+                await view.Decision;
+                if (!blocked && !initiated && !stopAfterCurrent) continue;
+                foreach (var remaining in batch.Skip(i + 1))
+                    view.Problem(remaining, "Skipped", blocked || initiated ? "Restart Windows before continuing." : "Queue stopped.",
+                        retryable: !uncertainInstaller && !blocked && !initiated, voluntary: !blocked && !initiated);
+                break;
+            }
+
+            session?.Dispose();
+            if (succeeded.Count == 0) return;
+            view.Verify(succeeded);
+            Status("Checking installed versions", "Verifying updated apps and Windows offers…", "View progress", true);
+            foreach (var item in restart) Review(item, "Restart Windows to finish installing.");
+            var pending = succeeded.Except(restart).ToList();
+            if (initiated || lifetime.IsCancellationRequested)
+            {
+                foreach (var item in pending) Review(item, "Verification interrupted. Scan again.");
+                return;
+            }
+            var apps = pending.Where(x => x.UpdateId == "").ToList();
+            if (apps.Count > 0)
+            {
+                var check = Stopwatch.StartNew();
+                List<Entry> installed = [];
+                bool loaded = false;
+                try
+                {
+                    Scanner.Merge(installed, await WaitForOperation(catalog(), lifetime.Token));
+                    loaded = true;
+                }
+                catch (Exception ex) { Note("App verification • " + ex.Message); }
+                var confirmed = new List<Entry>();
+                foreach (var app in apps)
+                {
+                    if (!loaded) Review(app, "Couldn’t read the catalog. Scan again to verify.");
+                    else if (Scanner.Verify([app], installed) == 1)
+                    {
+                        view.Verified(app);
+                        confirmed.Add(app);
+                    }
+                    else view.Problem(app, "Check version", "The installer finished. Scan again to confirm the installed version.");
+                }
+                Note($"WinGet verified {confirmed.Count} of {apps.Count} versions in {check.Elapsed.TotalSeconds:N1}s.");
+                if (!lifetime.IsCancellationRequested && confirmed.Count > 0)
+                {
+                    try { ApplyLauncherReleases(await WaitForOperation(LauncherVersions.Check(confirmed, true), lifetime.Token)); }
+                    catch (Exception ex) { Note("Launcher verification • " + ex.Message); }
+                }
+            }
+            var patches = pending.Where(x => x.UpdateId != "").ToList();
+            if (patches.Count > 0)
+            {
+                List<Entry>? offers = null;
+                try
+                {
+                    lifetime.Token.ThrowIfCancellationRequested();
+                    if (windowsSearch?.IsCompleted == false) throw new InvalidOperationException("Previous search is still running.");
+                    offers = await WindowsSearch().WaitAsync(TimeSpan.FromSeconds(120), lifetime.Token);
+                }
+                catch (Exception ex) { Note("Windows verification • " + ex.Message); }
+                foreach (var update in patches)
+                {
+                    if (offers == null) Review(update, "Windows Update could not confirm the result. Scan again.");
+                    else if (offers.Any(x => x.UpdateId == update.UpdateId)) Review(update, "Windows Update still lists this offer. Scan again.");
+                    else
+                    {
+                        items.Remove(update);
+                        view.Verified(update);
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Note("Update verification • " + ex.Message);
+            foreach (var entry in succeeded.Except(restart)) Review(entry, "Verification failed. Scan again to check this update.");
+        }
+        finally
+        {
+            await view.Decision;
+            tracking = null;
+            installView = null;
+            lastResults = view;
+            view.Finish(blocked || restart.Count > 0, uncertainInstaller);
+            ShowSummary();
+        }
+    }
+    static TextBlock PanelText(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap, LineHeight = 22, Margin = new Thickness(0, 0, 8, 12), Foreground = ColorOf("#495976") };
+    bool Dialog(string title, UIElement body, string? confirm = null, UIElement? warning = null, Action<Button>? configure = null, Window? owner = null, Button? alternate = null, string cancelLabel = "Cancel")
+    {
+        var win = new Window
+        {
+            Owner = owner ?? this,
+            Title = title,
+            Width = 555,
+            SizeToContent = SizeToContent.Height,
+            MaxHeight = Math.Min(650, ActualHeight - 30),
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            ResizeMode = ResizeMode.NoResize,
+            Background = Brushes.White,
+            FontFamily = FontFamily,
+            FontSize = 14,
+            Resources = Resources
+        };
+        var dock = new DockPanel { Margin = new Thickness(26) };
+        var head = PanelText(title); head.Foreground = ColorOf("#19233B"); head.FontSize = 22; head.LineHeight = 32; head.FontWeight = FontWeights.Bold;
+        DockPanel.SetDock(head, Dock.Top); dock.Children.Add(head);
+        if (warning != null) { DockPanel.SetDock(warning, Dock.Top); dock.Children.Add(warning); }
+        var footer = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
+        var cancel = Btn(confirm == null ? "Close" : cancelLabel, () => win.DialogResult = false);
+        cancel.IsCancel = true;
+        footer.Children.Add(cancel);
+        if (alternate != null) footer.Children.Add(alternate);
+        if (confirm != null)
+        {
+            var b = Btn(confirm, () => win.DialogResult = true, true);
+            b.IsDefault = title == "Confirm updates";
+            configure?.Invoke(b);
+            footer.Children.Add(b);
+        }
+        DockPanel.SetDock(footer, Dock.Bottom); dock.Children.Add(footer);
+        foreach (Button button in footer.Children)
+        {
+            button.Margin = new Thickness(button == cancel ? 0 : 10, 6, 0, 0);
+            if (alternate != null) button.Padding = new Thickness(9, 10, 9, 10);
+        }
+        dock.Children.Add(new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        win.Content = new Grid { Background = Brushes.White, Children = { dock } };
+        return win.ShowDialog() == true;
+    }
+    void Open(string path, string? argument = null)
+    {
+        try
+        {
+            var start = new ProcessStartInfo(path) { UseShellExecute = true };
+            if (argument != null) start.ArgumentList.Add(argument);
+            Process.Start(start);
+        }
+        catch (Exception ex) { MessageBox.Show(ex.Message); }
+    }
+    bool Accounts()
+    {
+        var panel = new StackPanel();
+        panel.Children.Add(PanelText("Sign in through the launchers and let them refresh first. Return here when ready. Steam’s local queue, Epic’s manifests and Epic’s self-check log are read locally. You can skip sign-in."));
+        foreach (var client in clients.Where(x => x.Name is "Steam" or "Epic Games Launcher"))
+        {
+            var row = new DockPanel { Margin = new Thickness(0, 4, 0, 4) };
+            var b = Btn("Open & sign in", () => Open(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"), @"shell:AppsFolder\" + client.Key));
+            DockPanel.SetDock(b, Dock.Right); row.Children.Add(b);
+            row.Children.Add(new TextBlock { Text = client.Name, VerticalAlignment = VerticalAlignment.Center });
+            panel.Children.Add(row);
+        }
+        EpicConnection(panel);
+        return Dialog("Account sign-in", panel, "Refresh games");
+    }
+    void Activity() => Dialog("Activity this session", PanelText(string.Join("\n\n", log)));
+    void Coverage() => Dialog("Scan coverage", PanelText(
+        "Update   •   An installable version was listed by WinGet or Windows Update. Overview covers the whole PC. Category buttons cover that category, including filtered rows. Selected updates can span categories.\n\n" +
+        "Checked   •   No newer release was reported by the matched source. This does not guarantee the latest release.\n\n" +
+        "Review   •   A publisher lists a newer build or the installed version is uncertain. Check the app’s own updater.\n\n" +
+        "Inventory   •   Local record only. Windows Update searches the PC for applicable patches, drivers and firmware. Offers appear as separate rows. Check the manufacturer for other BIOS and driver releases.\n\n" +
+        "Games   •   Xbox uses the public Microsoft Store listing. Ubisoft Connect uses publisher metadata and downloaded patches. Steam components can have content updates with the same build number. Startup checks the Steam client against Valve’s stable release. Game update flags are local. Open Steam before refreshing. Epic reads classic and EGLv2 installations and recent launcher checks. Legendary can compare unmatched games. Steam Update asks to enable Advanced Steam Integration and queues the selected game. Epic Update only tries the selected game’s launcher button. Update and play may launch the game. PC updates exclude games.\n\n" +
+        "Direct stable feeds cover supported Chrome, Firefox, PowerShell, PowerToys, GitHub CLI and uv installations. Windows 11 GeForce checks use NVIDIA Game Ready releases for exact model matches. Supported ASRock boards are checked against ASRock BIOS listings. WinGet uses a community catalog. Double-click a row for sources."));
+    void OpenRow(object sender, MouseButtonEventArgs e)
+    {
+        for (var element = e.OriginalSource as Visual; element != null && element != Table; element = VisualTreeHelper.GetParent(element) as Visual)
+            if (element is System.Windows.Controls.Primitives.ButtonBase) return;
+        if (ItemsControl.ContainerFromElement(Table, e.OriginalSource as DependencyObject) is DataGridRow row && row.Item is Entry item) Show(item);
+    }
+    void Details(object sender, RoutedEventArgs e) => Show((Entry)((Button)sender).DataContext);
+    void Show(Entry x)
+    {
+        var panel = new StackPanel();
+        string release = x.Group == "Games" || x.ClientRelease != null ? "" : $"\nPublisher release     {(x.PublisherVersion == "" ? "—" : x.PublisherVersion)}";
+        string available = x.Ready && x.PublisherVersion == "" ? "Available" : x.ClientRelease?.Label ?? "Available";
+        panel.Children.Add(PanelText($"{x.Name}\n{x.Group}   •   {x.Subtitle}\nStatus     {x.DisplayState}\n\nInstalled     {x.Installed}\n{available}     {x.Latest}{release}\n\n{x.Source}\n{x.Key}"));
+        if (x.ClientRelease != null)
+            panel.Children.Add(Btn(LauncherVersions.Xbox(x) ? "Open Microsoft Store" : "Open Ubisoft Connect", () => OpenPublisher(x)));
+        if (x.StoreDetected)
+        {
+            if (x.Store == GameStores.Epic && !x.IsClient)
+                panel.Children.Add(PanelText($"In the Epic library, search for “{x.Name}” to review this title."));
+            panel.Children.Add(Btn(x.StoreButton, () => LaunchStore(x)));
+        }
+        if (x.LauncherInstaller) panel.Children.Add(PanelText("Launcher packages are excluded from automatic updates."));
+        if (x.Help != "") panel.Children.Add(Btn(x.Key == "BIOS" ? "View BIOS at ASRock" : "View release at NVIDIA", () => Open(x.Help)));
+        if (x.Package.StartsWith("Google.Chrome")) panel.Children.Add(Btn("Open Chrome update instructions", () => Open("https://support.google.com/chrome/answer/95414")));
+        if (x.Group is "Windows" or "Drivers" or "Hardware") panel.Children.Add(Btn("Open Windows Update", () => Open("ms-settings:windowsupdate")));
+        bool canInstall = x.Ready && !busy;
+        bool canRequest = !busy && GameUpdates.Eligible(x);
+        if (!Dialog("Item details", panel, canInstall ? "Update" : canRequest ? x.GameButton : null)) return;
+        if (canRequest) UpdateGame(x);
+        else if (canInstall) Apply([x]);
+    }
+}

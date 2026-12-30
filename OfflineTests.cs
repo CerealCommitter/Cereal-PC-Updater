@@ -1,0 +1,392 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Text.Json;
+
+namespace ComputerUpdater;
+
+public partial class MainWindow
+{
+    static List<Entry> Samples()
+    {
+        var rows = new List<Entry>();
+        foreach (var (name, current, latest) in new[] {
+            ("Blender","4.2.0","4.3.0"), ("Git","2.48.0","2.49.0"), ("PowerToys","0.89","0.90"),
+            ("VLC media player","3.0.20","3.0.21"), ("Visual Studio Code","1.95","1.96") })
+            rows.Add(new Entry { Group = "Applications", Name = name, Current = current, Target = latest, State = "Update" });
+        rows.Add(new Entry { Group = "Applications", Name = "Microsoft.GamingApp", Current = "1.2.3" });
+        rows.Add(new Entry { Group = "Applications", Name = "Ubisoft Connect", Current = "2.0" });
+        rows.Add(new Entry { Group = "Windows", Name = "Windows cumulative update", State = "Update", Target = "KB00001" });
+        rows.Add(new Entry { Group = "Hardware", Name = "Example board", State = "Review" });
+        rows.Add(new Entry { Group = "Drivers", Name = "Display adapter", State = "Checked" });
+        foreach (var store in new[] { "Steam", "Epic" })
+            rows.Add(new Entry
+            {
+                Group = "Games",
+                Store = store,
+                StoreDetected = true,
+                IsClient = true,
+                Maker = store + " • Client",
+                Name = store + " Client",
+                Current = store == "Steam" ? "1797911173" : "20.3.13",
+                LastCheck = DateTime.Now,
+                State = store == "Epic" ? "Upgrade offered" : "Checked",
+                EpicUpgradeOffered = store == "Epic",
+                LauncherUpdate = store == "Epic"
+            });
+        foreach (var (name, store, state) in new[] { ("Alpine Crossing","Steam","Pending"), ("Coastal Rally","Steam","Paused"),
+            ("Moon Harbor","Epic","Pending"), ("Ocean Drift","Epic","Check Epic"), ("Pioneer Valley","Steam","No update flagged"),
+            ("City Garden","Epic","Different build"), ("Space Trail","Steam","Needs repair") })
+        {
+            bool pending = state is "Pending" or "Paused";
+            rows.Add(new Entry
+            {
+                Name = name,
+                Key = store == "Steam" ? $"Steam App {rows.Count}" : "example",
+                EpicProductId = store == "Epic" ? "test:sample:example" : "",
+                Group = "Games",
+                Store = store,
+                Maker = store + " • Library",
+                State = state,
+                StoreDetected = true,
+                LauncherUpdate = pending,
+                Policy = store == "Steam" ? "On launch" : "",
+                Current = store == "Steam" ? "27305688" : "1.2.0",
+                PublisherVersion = pending || state == "Different build" ? store == "Steam" ? "27435392" : "1.3.0" : ""
+            });
+        }
+        return rows;
+    }
+
+    static void TestEpicV2(string root, Action<bool, string> check)
+    {
+        var now = DateTime.Now;
+        var cache = Directory.CreateDirectory(Path.Combine(root, "cache", "prod"));
+        var logs = Directory.CreateDirectory(Path.Combine(root, "logs"));
+        File.WriteAllText(Path.Combine(cache.FullName, "catalog-cache.json"), """{"items":{"sku":{"item":{"title":"Fixture game"}}}}""");
+        var index = Path.Combine(root, "installations.jsonl");
+        const string entry = """{"complete":true,"namespace":"shop","itemId":"sku","artifactId":"product","version":"1.0","platform":"Windows","dir":"C:\\Game","launchExecutable":"Fallback.exe"}""";
+        File.WriteAllText(index, "{\"version\":1,\"entries\":2}\n" + entry + "\n" + entry);
+        var log = Path.Combine(logs.FullName, "EpicGamesLauncher_test.log");
+        var stamp = now.ToUniversalTime().AddMinutes(-5).ToString("O");
+        string self = stamp + """ INFO category=SelfUpdate.DecisionChanged available_version="0.139.0+hash" installed_version="0.139.0+hash" mode="forced" result="none" """;
+        string current = stamp + " DEBUG category=Download.UpdateCheckUpToDate app_id=shop:sku:product installed_version=1.0 available_version=1.0 build_label=Live";
+        (Entry client, Entry game) Scan(string signals, DateTime at)
+        {
+            var games = GameStores.EpicV2Rows(root);
+            var game = games.Single();
+            var client = new Entry { Group = "Games", Store = "Epic", IsClient = true, Current = "0.139.0+hash" };
+            games.Add(client);
+            File.WriteAllText(log, signals);
+            GameStores.EpicV2Checks(root, client, games, at);
+            return (client, game);
+        }
+        var (client, game) = Scan(self + "\n" + current, now);
+        check(client.State == "Checked" && !client.EpicUpgradeOffered && !client.LauncherUpdate &&
+            game is { Name: "Fixture game", State: "Checked", Latest: "1.0", InstallDir: @"C:\Game" }, "EGLv2 current client and game");
+        var pending = Scan(self.Replace("available_version=\"0.139.0", "available_version=\"0.140.0") + "\n" +
+            current.Replace("UpToDate", "Available").Replace("available_version=1.0", "available_version=2.0"), now);
+        check(pending.client.LauncherUpdate && pending.game.LauncherUpdate && pending.game.Latest == "2.0", "EGLv2 pending");
+        var mismatch = Scan(self.Replace("installed_version=\"0.139", "installed_version=\"0.138") + "\n" +
+            current.Replace("shop:sku", "other:sku") + "\n" + current.Replace("installed_version=1.0", "installed_version=0.9"), now);
+        check(mismatch.client.State == "Check Epic" && mismatch.game.State == "Check Epic", "EGLv2 identity and version");
+        var stale = Scan(self + "\n" + current, now.AddDays(2));
+        check(stale.client.State == "Stale check" && stale.game.State == "Stale check", "EGLv2 expiry");
+        File.WriteAllText(index, "{\"version\":1,\"entries\":2}\n" + entry.Replace("true", "false") + "\n{");
+        var partial = GameStores.EpicV2Rows(root);
+        check(partial.Any(x => x.State == "Incomplete") && partial.Any(x => x.Group == "Warning"), "EGLv2 partial library");
+    }
+
+    static Entry SteamService(int flags = 6, string target = "27226597")
+    {
+        var service = GameStores.SteamItem($$"""
+            "appid" "4099820" "name" "Ubisoft Connect Services" "buildid" "27226597"
+            "TargetBuildID" "{{target}}" "StateFlags" "{{flags}}" "AutoUpdateBehavior" "0"
+            """)!;
+        service.StoreDetected = true;
+        return service;
+    }
+
+    void SampleLauncherVersions()
+    {
+        var xbox = items.Single(x => x.Name == "Microsoft.GamingApp");
+        xbox.Key = LauncherVersions.XboxFamily;
+        var ubisoft = items.Single(x => x.Name == "Ubisoft Connect");
+        var patch = new Version("175.4.13459");
+        ApplyLauncherReleases([
+            (xbox, "2701.1001.48.0", LauncherVersions.Compare(true, "2701.1001.48.0", new Version("2701.1001.45.0"), null)),
+            (ubisoft, "175.4.13459", LauncherVersions.Compare(false, "175.4.13459", patch, null))
+        ]);
+        items.Add(SteamService());
+    }
+
+    void OfflineTests()
+    {
+        static void Check(bool ok, string name)
+        {
+            if (!ok) throw new InvalidOperationException("Offline check failed • " + name);
+        }
+        static Entry? Steam(int flags, int policy = 0) => GameStores.SteamItem($$"""
+            "AppState"
+            {
+                "appid" "42"
+                "Nested" { "name" "Other" }
+                "name" "Game \"Deluxe\""
+                "StateFlags" "{{flags}}"
+                "buildid" "123"
+                "TargetBuildID" "456"
+                "AutoUpdateBehavior" "{{policy}}"
+            }
+            """);
+        var wide = new List<Entry>();
+        Scanner.Merge(wide, "-\r\\\rName".PadRight(24) + "Id".PadRight(24) + "Version".PadRight(16) + "Available\r\n---\r\n" +
+            "编辑器 🚀".PadRight(17) + "Wide.Editor".PadRight(24) + "1.0".PadRight(16) + "2.0\r\n" +
+            "Cafe\u0301".PadRight(21) + "Test.App".PadRight(24) + "1.2".PadRight(16) + "1.3");
+        Check(wide.Count == 2 && wide[0].Package == "Wide.Editor" && wide[1].Current == "1.2" && wide.All(x => x.Ready),
+            "Unicode WinGet column alignment");
+        Check(new Entry { Group = "Applications", Name = "EA app" } is { NeedsReview: true, Ink: "#A45209" } &&
+            IsLauncherUpdate(new Entry { Group = "Applications", Name = "GOG Galaxy", Target = "2" }), "Other launcher review and offers");
+        Check(Steam(1542) is { State: "Paused", LauncherUpdate: true, Latest: "Build 456", Ready: false }, "Steam paused");
+        Check(Steam(6, 1) is { State: "Pending", Name: "Game \"Deluxe\"", Policy: "On launch" }, "Steam quoted fields");
+        Check(Steam(4, 2) is { State: "No update flagged", Policy: "High priority" }, "Steam preferences");
+        Check(Steam(2) is { State: "Installing", LauncherUpdate: false } && Steam(260)!.State == "Updating", "Install vs update");
+        Check(Steam(132)!.State == "Needs repair" && Steam(36)!.NeedsReview && Steam(2052) == null && Steam(20)!.State == "Optional", "Steam flags");
+        Check(Steam(12)!.State == "Queued" && !Steam(516)!.Ready, "Steam queue");
+
+        var service = SteamService();
+        Check(service.Latest == "Build 27226597" && service.Installed == service.Latest &&
+            service.DisplayState == "Content update" && IsLauncherUpdate(service) && !IsGameUpdate(service) &&
+            GameUpdates.SteamId(service) == 4099820, "Steam same-build launcher content update");
+        Check(SteamService(target: "0").Latest == "Not reported" && SteamService(target: "").Latest == "Not reported" &&
+            SteamConfirmation(service, service) == null && SteamConfirmation(service, SteamService(4)) != null,
+            "Steam missing target and completed content update");
+
+        const string store = """
+            {"Product":{"DisplaySkuAvailabilities":[{"Sku":{"Properties":{"Packages":[
+              {"PackageFamilyName":"Microsoft.GamingApp_8wekyb3d8bbwe","PlatformDependencies":[{"PlatformName":"Windows.Desktop"}],
+               "Architectures":["x64"],"PackageFullName":"Microsoft.GamingApp_2701.1001.45.0_neutral_~_8wekyb3d8bbwe"}
+            ]}}}]}}
+            """;
+        var listed = LauncherVersions.XboxPackage(store, "X64");
+        Check(listed == new Version("2701.1001.45.0") && LauncherVersions.XboxPackage(store, "Arm64") == null &&
+            LauncherVersions.XboxPackage(store.Replace("Windows.Desktop", "Windows.Xbox"), "X64") == null &&
+            LauncherVersions.XboxPackage(store.Replace("Microsoft.GamingApp", "Microsoft.Other"), "X64") == null, "Xbox desktop identity");
+        Check(LauncherVersions.Compare(true, "2701.1001.48.0", listed, null) is { Newer: false, Status: "Ahead of Store" } &&
+            LauncherVersions.Compare(true, "2701.1001.45.0", listed, null).Status == "Checked" &&
+            LauncherVersions.Compare(true, "2701.1001.4.0", listed, null).Newer &&
+            !LauncherVersions.Compare(true, "", listed, null).Newer &&
+            LauncherVersions.Compare(true, "1.0", null, null).Status == "Check failed", "Xbox release comparison");
+        var patch = LauncherVersions.InstallerRelease(System.Text.Encoding.Unicode.GetBytes("ProductName\0\0Ubisoft Connect 175.4.13459 installer\0"));
+        Check(patch == new Version("175.4.13459") && LauncherVersions.InstallerRelease([0, 0]) == null &&
+            LauncherVersions.Compare(false, "175.0.13393", null, patch) is { Label: "Downloaded", Status: "Patch ready" } &&
+            !LauncherVersions.Compare(false, "175.4.13459", null, patch).Newer, "Ubisoft staged and published client versions");
+        var ubi = new Entry { Group = "Applications", Name = "Ubisoft Connect", Key = "Uplay" };
+        void ApplyUbisoft(string installed) => ApplyLauncherReleases([(ubi, installed, LauncherVersions.Compare(false, installed, patch, patch))]);
+        ApplyUbisoft("175.0.13393");
+        Check(ubi.ClientUpdate && IsLauncherUpdate(ubi) && ubi.CanOpenStore && !ubi.Ready && ubi.DisplayState == "Patch ready", "Native launcher update");
+        ubi.Package = "Ubisoft.Connect";
+        ubi.Target = "175.4.0.13459";
+        ApplyUbisoft("175.0.13393");
+        Check(ubi.Ready && IsLauncherUpdate(ubi) && !ubi.CanOpenStore && ubi.Latest == "175.4.13459" &&
+            ubi.Target == "175.4.0.13459", "WinGet installer and publisher versions");
+        ApplyUbisoft("175.4.13459");
+        Check(!ubi.HasUpdate && !IsLauncherUpdate(ubi) && ubi.DisplayState == "Client current", "Refresh clears stale installer after launcher self-update");
+        var xbox = new Entry { Group = "Applications", Name = "Microsoft.GamingApp", Key = LauncherVersions.XboxFamily };
+        void CheckXbox(string installed, string expected)
+        {
+            ApplyLauncherReleases([(xbox, installed, LauncherVersions.Compare(true, installed, listed, null))]);
+            Check(xbox.DisplayState == expected, "Xbox status " + expected);
+        }
+        CheckXbox("2701.1001.45.0", "Client current");
+        CheckXbox("2701.1001.48.0", "Ahead of Store");
+        CheckXbox("2701.1001.44.0", "Update available");
+        var otherClient = new Entry { Group = "Applications", Name = "GOG Galaxy", Current = "2.0", State = "Checked" };
+        Check(otherClient.DisplayState == "Client current", "WinGet launcher label");
+        otherClient.Target = "2.1";
+        Check(otherClient.DisplayState == "Update available" && new Entry { Name = "Editor", Group = "Applications", State = "Checked" }.DisplayState == "Checked",
+            "Launcher labels stay separate from ordinary apps");
+        Check(new Entry { IsClient = true, State = "Check Epic" }.DisplayState == "Check in app" &&
+            new Entry { IsClient = true, State = "Check failed" }.DisplayState == "Check failed" &&
+            new Entry { IsClient = true, State = "Stale check" }.DisplayState == "Stale check", "Unconfirmed client checks");
+        Note("Launcher version tests passed");
+
+        const string game = """{"AppName":"sample","DisplayName":"Sample","AppVersionString":"1.0","InstallLocation":"C:\\Test"}""";
+        const string asset = """[{"app_name":"sample","asset_infos":{"Windows":{"build_version":"1.0"}}}]""";
+        const string incomplete = """{"AppName":"sample","DisplayName":"Sample","AppVersionString":"2.0","CompleteVersion":"1.0","bIsIncompleteInstall":true}""";
+        var epic = GameStores.EpicItem(game)!;
+        var other = GameStores.EpicItem(game.Replace("sample", "second"))!;
+        Check(epic.State == "Check Epic" && GameStores.MatchEpic([epic, other], asset) == 1 &&
+              epic.State == "Checked" && other.State == "No match", "Epic partial match");
+        var different = GameStores.EpicItem(game)!;
+        GameStores.MatchEpic([different], asset.Replace("1.0", "0.9"));
+        Check(different.State == "Different build" && !different.HasUpdate && different.NeedsReview, "Unordered builds");
+        var installingGame = GameStores.EpicItem(incomplete)!;
+        GameStores.MatchEpic([installingGame], asset);
+        Check(installingGame is { LauncherUpdate: true, Latest: "2.0", State: "Pending" }, "Epic pending preserved");
+        var repair = GameStores.EpicItem(game.Replace("{", "{\"bNeedsValidation\":true,"))!;
+        GameStores.MatchEpic([repair], asset);
+        Check(repair.State == "Needs repair" && repair.Source.Contains("validation"), "Epic warning preserved");
+        Check(GameStores.EpicItem(game.Replace("{", "{\"MainGameAppName\":\"parent\",")) == null &&
+            GameStores.EpicItem(game.Replace("{", "{\"AppCategories\":[\"engine\"],")) == null, "Epic DLC and non-games");
+        var now = new DateTime(2026, 10, 5, 12, 0, 0, DateTimeKind.Utc);
+        var direct = Steam(6)!;
+        direct.StoreDetected = true;
+        Check(GameUpdates.PlayUri(direct) == "steam://rungameid/42" && direct.GameButton == "Update", "Steam request");
+        direct.Key = "Steam App 42/foo";
+        Check(GameUpdates.PlayUri(direct) == null, "Steam invalid ID");
+        foreach (var flags in new[] { 4, 260, 36, 132, 2 })
+        {
+            var blocked = Steam(flags)!;
+            blocked.StoreDetected = true;
+            Check(!GameUpdates.Eligible(blocked), "Block non-pending games");
+        }
+        var legacy = GameStores.EpicItem(incomplete.Replace("{", """{"CatalogNamespace":"shop","CatalogItemId":"sku","""))!;
+        legacy.StoreDetected = true;
+        Check(GameUpdates.PlayUri(legacy) == "com.epicgames.launcher://apps/shop%3Asku%3Asample?action=launch&silent=false", "Epic game URI");
+        legacy.EpicProductId = "shop:sku:sample?other";
+        Check(GameUpdates.PlayUri(legacy) == null, "Epic invalid ID");
+        var before = Steam(6)!;
+        Check(SteamConfirmation(before, Steam(6)) == null && SteamConfirmation(before, Steam(516)) == null &&
+            SteamConfirmation(before, Steam(12)) == "Queued" && SteamConfirmation(before, Steam(260)) == "Updating", "Steam queue confirmation");
+        var completed = Steam(4)!;
+        Check(SteamConfirmation(before, completed) == null, "Wrong target build is not verified");
+        completed.Current = before.PublisherVersion;
+        Check(SteamConfirmation(before, completed)?.StartsWith("Updated") == true, "Steam target build confirmed");
+        completed.Key = "Steam App 999";
+        Check(SteamConfirmation(before, completed) == null, "Other game cannot confirm download");
+        var paused = Steam(516)!;
+        Check(SteamProgressState.Describe(paused, paused, null, null, TimeSpan.FromSeconds(3)) is { Attention: false, Phase: "Resuming" } &&
+            SteamProgressState.Describe(paused, paused, null, null, TimeSpan.FromSeconds(61)).Attention,
+            "Steam resume waits for a refreshed manifest");
+        var transfer = new SteamTransfer(42, 90, 100, 15, 50, NetworkRate: 102400, SecondsLeft: 5);
+        SteamProgressState State(SteamTransfer sample, string? phase = null) =>
+            SteamProgressState.Describe(before, Steam(260), sample, phase, TimeSpan.Zero);
+        Check(State(transfer) is { Phase: "Downloading", Fraction: 0.9, Done: false } &&
+            State(transfer).Detail.Contains("5 s") && State(transfer).Detail.Contains("/s"), "Live download speed and ETA");
+        Check(State(transfer with { Received = 100 }) is { Phase: "Installing", Fraction: 0.3, Done: false }, "Downloaded is not installed");
+        Check(State(transfer with { AppId = 43 }).Fraction == null && State(transfer with { Paused = true }).Attention, "Foreign and paused transfer");
+        Check(State(transfer, "Verifying").Phase == "Verifying" && State(transfer, "Error").Attention, "Steam log phases");
+        var daily = new SteamOptions(true, 12);
+        Check(!new SteamOptions().Due(now) && daily.Due(now) && !daily.Due(now.AddHours(1)) &&
+            !(daily with { LastRun = DateOnly.FromDateTime(now) }).Due(now), "Daily opt-in and rollover");
+        foreach (var pair in new[] { (6, 0, true), (6, 2, true), (6, 1, false), (516, 0, false), (260, 2, false), (12, 0, false) })
+        {
+            var candidate = Steam(pair.Item1, pair.Item2)!;
+            candidate.StoreDetected = true;
+            Check(ScheduledGame(candidate) == pair.Item3, "Daily policy filter");
+        }
+        Check(GameUpdates.SteamId(direct) == null && GameUpdates.SteamId(legacy) == null, "Reject invalid or foreign IDs");
+        const string context = """[{"type":"page","title":"SharedJSContext","url":"https://steamloopback.host/index.html","id":"ABC-123"}]""";
+        Check(SteamQueue.Target(context) == "ABC-123" && SteamQueue.Target(context.Replace("host/", "host.invalid/")) == null &&
+            SteamQueue.Target(context.Replace("ABC-123", "../unsafe")) == null &&
+            SteamQueue.Target(context[..^1] + "," + context[1..]) == null, "Require a unique Steam UI context");
+        Check(SteamQueue.Response("""{"id":2,"result":{"result":{"value":true}}}"""u8.ToArray(), 2) == true &&
+            SteamQueue.Response("""{"id":1,"result":{}}"""u8.ToArray(), 2) == null &&
+            SteamQueue.Response("""{"id":2,"result":{"exceptionDetails":{}}}"""u8.ToArray(), 2) == false, "Steam reply validation");
+        var table = new byte[28];
+        table[0] = 1; table[8] = 127; table[11] = 1; table[12] = 31; table[13] = 144; table[24] = 123;
+        var listener = SteamSession.Listeners(table, false).Single();
+        Check(listener.Address.Equals(System.Net.IPAddress.Loopback) && listener.Pid == 123, "Local Steam listener");
+        table[13] = 145;
+        Check(!SteamSession.Listeners(table, false).Any(), "Reject unrelated port");
+        var bytes = GameStores.SteamItem(""" "appid" "42" "name" "Example" "StateFlags" "260" "BytesDownloaded" "50" "BytesToDownload" "100" """);
+        Check(bytes!.DownloadProgress.Contains("50"), "Steam byte progress");
+        Check(LauncherVersions.NameFor("Uplay") == LauncherVersions.NameFor("Ubisoft Connect") && LauncherVersions.NameFor("Origin") == "Origin" &&
+            LauncherVersions.NameFor("Original Game") == null && LauncherVersions.NameFor("Ubisoft Adventure") == null, "Exact launcher matching");
+        var steamClient = new Entry { Current = "123", Group = "Games", IsClient = true };
+        GameStores.CompareSteamClient(steamClient, "123", now);
+        Check(steamClient.State == "Checked" && steamClient.DisplayState == "Client current" && steamClient.LastCheck == now && !steamClient.LauncherUpdate, "Steam stable check");
+        GameStores.CompareSteamClient(steamClient, "124", now);
+        Check(steamClient.LauncherUpdate && steamClient.DisplayState == "Update available" && steamClient.Latest == "124" && !steamClient.Ready, "Steam newer client");
+        const string response = "[2026.10.05-11.00.00:000][  1]LogSelfUpdateService: Launcher build response EpicGamesLauncher:EpicGamesLauncher:EpicGamesLauncher:20.1.2-567+++UE5";
+        var client = new Entry { Current = "20.1.2.0", IsClient = true };
+        GameStores.EpicClientStatus(client, response + "\nLauncher is up-to-date with the latest available version.", now);
+        Check(client.State == "Checked" && client.DisplayState == "Client current", "Epic equivalent versions");
+        const string current = response + "\n[2026.10.05-11.00.00:132][732]LogSelfUpdateService: Launcher is up-to-date with the latest available version.";
+        const string offered = "\n[2026.10.05-11.00.00:864][768]LogEGLv2Upgrade: Rollout: re-checked after a config change, upgrade offered (was withdrawn, state Idle, inCohort=1 fraction=1.0000).";
+        const string prompt = "\n[2026.10.05-11.00.08:107][966]LogEGLv2UpgradePrompt: Showing the EGLv2 upgrade prompt.";
+        const string declined = "\n[2026.10.05-11.10.00:391][494]LogEGLv2Upgrade: DeclineUpgrade: declined from Modal.";
+        const string withdrawn = "\n[2026.10.05-11.15.00:998][723]LogEGLv2Upgrade: Rollout: re-checked after a config change, upgrade withdrawn (was offered, state Idle, inCohort=0 fraction=0.0000).";
+        GameStores.EpicClientStatus(client, current + offered + prompt + declined, now);
+        Check(client is { LauncherUpdate: true, State: "Upgrade offered", DisplayState: "Update available", Latest: "EGLv2", Ready: false } &&
+            client.Source.Contains("dismissed"), "Epic migration survives dismissal and current patch");
+        GameStores.EpicClientStatus(client, offered + "\n" + current, now);
+        Check(client.EpicUpgradeOffered, "Epic current patch does not supersede a rollout");
+        GameStores.EpicClientStatus(client, current + offered + withdrawn, now);
+        Check(!client.EpicUpgradeOffered && !client.LauncherUpdate && client.State == "Checked", "Epic withdrawal");
+        GameStores.EpicClientStatus(client, prompt, now);
+        Check(client.LauncherUpdate, "Epic standalone prompt");
+        GameStores.EpicClientStatus(client, current + offered, now.AddDays(2));
+        Check(!client.LauncherUpdate && client.State == "Stale check", "Epic expired upgrade");
+        GameStores.EpicClientStatus(client, "LogInit: Build: 19.1.2-123\n" + current + offered, now);
+        Check(!client.LauncherUpdate && client.State == "Check Epic", "Offer from replaced launcher");
+        GameStores.EpicClientStatus(client, response, now.AddDays(2));
+        Check(client.State == "Stale check", "Epic stale check");
+        var dir = Directory.CreateTempSubdirectory("ComputerUpdater-tests-");
+        try
+        {
+            string FileIn(string name) => Path.Combine(dir.FullName, name);
+            File.WriteAllText(FileIn("beta"), "  ");
+            Check(!GameStores.BetaSelected(FileIn("beta")), "Empty beta");
+            File.WriteAllText(FileIn("beta"), "publicbeta");
+            Check(GameStores.BetaSelected(FileIn("beta")), "Beta client");
+            File.WriteAllText(FileIn("client.log"), "LogInit: Build: 20.1.2-123\n" + new string('.', 2_100_000) + "\n" + response);
+            GameStores.EpicClientStatus(client, GameStores.ClientLog(FileIn("client.log")), now);
+            Check(client.LauncherUpdate && client.Source.Contains("123 → 567"), "Long log changelist");
+            File.WriteAllText(FileIn("client.log"), current + offered + "\n" + new string('.', 2_100_000) + declined);
+            GameStores.EpicClientStatus(client, GameStores.ClientLog(FileIn("client.log")), now);
+            Check(client.EpicUpgradeOffered, "Long log upgrade offer");
+            Directory.CreateDirectory(FileIn("Pending"));
+            File.WriteAllText(FileIn("game.item"), game);
+            File.WriteAllText(FileIn("copy.item"), game);
+            File.WriteAllText(FileIn("Pending/other.item"), game.Replace("1.0", "2.0"));
+            File.WriteAllText(FileIn("bad.item"), "{");
+            var rows = GameStores.EpicLibraryRows(dir.FullName);
+            Check(rows.Count == 2 && rows.Single(x => x.Group == "Games").Latest == "2.0" && rows.Any(x => x.Group == "Warning"), "Staged manifest dedup and malformed row");
+            TestEpicV2(dir.FullName, Check);
+            var connection = new LegendaryConnection(FileIn("beta"), LegendaryConnection.Digest(FileIn("beta")));
+            File.WriteAllText(FileIn("beta"), "changed");
+            bool blocked = false;
+            try { connection.VerifiedPath(); } catch (IOException) { blocked = true; }
+            Check(blocked, "Changed binary");
+        }
+        finally { dir.Delete(true); }
+        Check(GameStores.LegendaryFailure(new TimeoutException()).Contains("timed out") &&
+            !GameStores.LegendaryFailure(new JsonException("private details")).Contains("private details"), "Safe errors");
+
+        static string Line(string name, string id, string version, string available) =>
+            name.PadRight(32) + id.PadRight(35) + version.PadRight(14) + available;
+        var catalog = new List<Entry> { new() { Group = "Applications", Name = "Very long application", Current = "1.0" } };
+        Scanner.Merge(catalog, string.Join('\n', Line("Name", "Id", "Version", "Available"), new string('-', 95),
+            Line("Very long…", "Vendor.App", "1.0", "2.0"), Line("Steam", "Valve.Steam", "1", "2"),
+            Line("Epic Games Launcher", "EpicGames.EpicGamesLauncher", "1", "2"), Line("Other", "Vendor.Other", "1", "2…")));
+        Check(catalog.Count == 4 && catalog.Single(x => x.Ready).Name == "Very long application" &&
+            catalog.Count(x => x.LauncherInstaller && !x.Ready) == 2 && catalog.Last().NeedsReview, "Package eligibility");
+        var inventory = new List<Entry> { new() { Group = "Applications", Key = "Steam App 42" }, new() { Group = "Applications", Name = "Sample", InstallDir = @"C:\Test" } };
+        MergeGames(inventory, [Steam(6)!, epic]);
+        Check(inventory.Count == 2, "Registry duplicates");
+
+        group = 0; tab = 0; items = []; problems = 0;
+        var pendingLauncher = new Entry { Group = "Games", Store = "Steam", IsClient = true, LauncherUpdate = true, Name = "Steam Client" };
+        ReplaceGames([pendingLauncher]);
+        Check(Equals(Action.Content, "View launcher updates"), "Launcher-only shortcut label");
+        ActionClick(Action, new RoutedEventArgs());
+        Check(group == 0 && tab == LauncherTab && visible.SequenceEqual([pendingLauncher]), "Launcher-only shortcut destination");
+        tab = 0;
+        ReplaceGames([Steam(6)!]);
+        Check(Action.Content.ToString() == "View game updates", "Pending games without automatic updates");
+        ActionClick(Action, new RoutedEventArgs());
+        Check(GamesView && visible.Count == 1, "Games shortcut");
+        gameTime = DateTime.MinValue;
+        ReplaceGames([new Entry { Group = "Warning", Store = "Epic", Current = "offline" }]);
+        Check(GameProblemCount == 1 && gameTime.Year > 2000 && Stamp.Text.Contains("issue") && GameHint.Text.Contains("Incomplete"), "Refresh failure");
+        ReplaceGames(Samples().Where(x => x.Group == "Games").ToList());
+        Check(GameProblemCount == 0 && !Stamp.Text.Contains("issue"), "Refresh recovery");
+        ((Button)Stores.Children[1]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(visible.Count > 0 && visible.All(x => x.Store == "Steam"), "Store filter");
+        storeFilter = ""; group = 1; tab = 0; items = Samples(); ShowSummary();
+        Check(Action.Content.ToString() == "Update Applications (5)", "Scoped updates");
+        group = 0; ShowSummary();
+        Note("Offline parser, eligibility and refresh tests passed");
+    }
+}

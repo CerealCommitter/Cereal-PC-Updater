@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net11.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>CerealPCUpdater</AssemblyName>
+    <RootNamespace>ComputerUpdater</RootNamespace>
+    <Product>Cereal PC Updater</Product>
+    <Authors>CerealCommitter</Authors>
+    <Version>1.0.0</Version>
+    <RepositoryUrl>https://github.com/CerealCommitter/Cereal-PC-Updater</RepositoryUrl>
+    <!-- The same app host handles UAC. Use the machine runtime, never a per-user extraction cache. -->
+    <AppHostDotNetSearch>Global</AppHostDotNetSearch>
+    <SelfContained>false</SelfContained>
+    <IncludeAllContentForSelfExtract>false</IncludeAllContentForSelfExtract>
+    <IncludeNativeLibrariesForSelfExtract>false</IncludeNativeLibrariesForSelfExtract>
+    <ApplicationIcon>assets\app.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="tests/**/*.cs"/>
+    <EmbeddedResource Include="Inventory.ps1"/>
+    <Resource Include="assets\CerealCommitter.png"/>
+  </ItemGroup>
+  <Target Name="CheckWorkerPackage" BeforeTargets="PrepareForPublish">
+    <Error Condition="'$(SelfContained)' == 'true' or '$(IncludeAllContentForSelfExtract)' == 'true' or '$(IncludeNativeLibrariesForSelfExtract)' == 'true' or '$(AppHostDotNetSearch)' != 'Global'"
+           Text="The update helper must use the machine-wide desktop runtime without bundle extraction. See README.md."/>
+  </Target>
+  <!-- Keep the SDK bundle format. Only the startup host changes. -->
+  <Target Name="BuildStartupHost" AfterTargets="PrepareForBundle" Condition="'$(PublishSingleFile)' == 'true'">
+    <Error Condition="'$(RuntimeIdentifier)' != 'win-x64' or '$(TargetFramework)' != 'net11.0-windows'"
+           Text="The startup host requires net11.0-windows and win-x64."/>
+    <PropertyGroup>
+      <StartupDir>$(IntermediateOutputPath)startup</StartupDir>
+    </PropertyGroup>
+    <Exec Command="&quot;$(MSBuildProjectDirectory)\bootstrap\build.cmd&quot; &quot;$(StartupDir)&quot; &quot;$(AppHostSourcePath)&quot;"/>
+    <ItemGroup>
+      <FilesToBundle Remove="@(FilesToBundle)" Condition="'%(FilesToBundle.RelativePath)' == '$(AppHostFile)'"/>
+      <FilesToBundle Include="$(StartupDir)\$(AppHostFile)" RelativePath="$(AppHostFile)"/>
+    </ItemGroup>
+  </Target>
+</Project>

@@ -1,0 +1,137 @@
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+namespace ComputerUpdater;
+
+// Ordinary installer windows can be restored. UAC can use a separate desktop.
+// Only signal its presence. Windows owns all interaction with consent prompts.
+internal readonly record struct InstallerWindows(bool Consent, nint Window, bool Minimized)
+{
+    public static InstallerWindows Inspect(int root)
+    {
+        using var snapshot = CreateToolhelp32Snapshot(2, 0); // TH32CS_SNAPPROCESS
+        var entry = new ProcessEntry { Size = (uint)Marshal.SizeOf<ProcessEntry>() };
+        if (snapshot.IsInvalid || !Process32First(snapshot, ref entry)) return default;
+        var children = new Dictionary<uint, List<uint>>();
+        bool consent = false;
+        ProcessIdToSessionId((uint)Environment.ProcessId, out uint session);
+        do
+        {
+            if (string.Equals(entry.Image, "consent.exe", StringComparison.OrdinalIgnoreCase)
+                && ProcessIdToSessionId(entry.Id, out var owner) && owner == session)
+                consent = true;
+            if (!children.TryGetValue(entry.Parent, out var group)) children[entry.Parent] = group = [];
+            group.Add(entry.Id);
+        } while (Process32Next(snapshot, ref entry));
+        if (root <= 0) return new(consent, 0, false);
+        var tree = new HashSet<uint>();
+        var pending = new Queue<uint>();
+        pending.Enqueue((uint)root);
+        while (pending.TryDequeue(out var pid))
+            if (tree.Add(pid) && children.TryGetValue(pid, out var group))
+                foreach (var child in group) pending.Enqueue(child);
+
+        nint found = 0;
+        EnumWindows((hwnd, _) =>
+        {
+            GetWindowThreadProcessId(hwnd, out var pid);
+            if (!tree.Contains(pid) || !IsWindowVisible(hwnd) || !IsWindowEnabled(hwnd)
+                || GetWindowTextLength(hwnd) == 0) return true;
+            found = hwnd;
+            return false;
+        }, 0);
+        return new(consent, found, found != 0 && IsIconic(found));
+    }
+
+    public bool Reveal()
+    {
+        if (Window == 0) return false;
+        if (Minimized) ShowWindowAsync(Window, 9); // SW_RESTORE
+        if (SetForegroundWindow(Window)) return true;
+        Flash(Window);
+        return false;
+    }
+
+    public static void Flash(nint window)
+    {
+        var info = new FlashInfo { Size = (uint)Marshal.SizeOf<FlashInfo>(), Window = window, Flags = 3, Count = 6 };
+        FlashWindowEx(ref info);
+    }
+
+    internal static bool FlashIfBackground(nint window)
+    {
+        if (window == 0 || GetForegroundWindow() == window) return false;
+        Flash(window);
+        return true;
+    }
+
+    static bool Presented(nint hwnd)
+    {
+        if (!IsWindowVisible(hwnd)) return false;
+        if (GetWindowRect(hwnd, out var rect) && (rect.Right <= rect.Left || rect.Bottom <= rect.Top)) return false;
+        // Keep counting windows whose visibility cannot be determined.
+        return DwmGetWindowAttribute(hwnd, 14, out var cloaked, sizeof(uint)) < 0 || cloaked == 0; // DWMWA_CLOAKED
+    }
+
+    internal static bool RequestWindowClose(nint hwnd, int processId)
+    {
+        GetWindowThreadProcessId(hwnd, out var actual);
+        return actual == processId && Presented(hwnd) && IsWindowEnabled(hwnd) && GetWindow(hwnd, 4) == 0 &&
+            PostMessageW(hwnd, 0x0010, 0, 0); // WM_CLOSE, allowing normal save/cancel handling
+    }
+
+    // Avoid closing just one document or dismissing a save prompt in a multi-window app.
+    internal static (int Count, nint Single) AppWindows(int processId)
+    {
+        int count = 0;
+        nint single = 0;
+        bool complete = EnumWindows((hwnd, _) =>
+        {
+            GetWindowThreadProcessId(hwnd, out var pid);
+            if (pid != processId || !Presented(hwnd)) return true;
+            count++;
+            if (IsWindowEnabled(hwnd) && GetWindow(hwnd, 4) == 0) single = hwnd; // GW_OWNER
+            return true;
+        }, 0);
+        return complete ? (count, count == 1 ? single : 0) : (-1, 0);
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct ProcessEntry
+    {
+        public uint Size, Usage, Id;
+        public nuint Heap;
+        public uint Module, Threads, Parent;
+        public int Priority;
+        public uint Flags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string Image;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct FlashInfo
+    {
+        public uint Size;
+        public nint Window;
+        public uint Flags, Count, Timeout;
+    }
+    delegate bool WindowCallback(nint hwnd, nint data);
+    [StructLayout(LayoutKind.Sequential)]
+    struct WindowRect { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] internal static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool GetWindowRect(nint hwnd, out WindowRect rect);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(nint hwnd, uint attribute, out uint value, int size);
+    [DllImport("user32.dll")] static extern bool PostMessageW(nint hwnd, uint message, nuint wparam, nint lparam);
+    [DllImport("kernel32.dll")] static extern SafeFileHandle CreateToolhelp32Snapshot(uint flags, uint pid);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool Process32First(SafeFileHandle handle, ref ProcessEntry entry);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool Process32Next(SafeFileHandle handle, ref ProcessEntry entry);
+    [DllImport("kernel32.dll")] static extern bool ProcessIdToSessionId(uint pid, out uint session);
+    [DllImport("user32.dll")] static extern bool EnumWindows(WindowCallback callback, nint data);
+    [DllImport("user32.dll")] static extern nint GetWindow(nint hwnd, uint command);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(nint hwnd, out uint pid);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(nint hwnd);
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(nint hwnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextLength(nint hwnd);
+    [DllImport("user32.dll")] static extern bool IsIconic(nint hwnd);
+    [DllImport("user32.dll")] static extern bool ShowWindowAsync(nint hwnd, int command);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(nint hwnd);
+    [DllImport("user32.dll")] static extern bool FlashWindowEx(ref FlashInfo info);
+}

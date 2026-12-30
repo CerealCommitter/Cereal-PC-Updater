@@ -1,0 +1,58 @@
+<p align="center">
+  <img src="assets/CerealCommitter.png" width="148" alt="CerealCommitter">
+</p>
+
+<h1 align="center">Cereal PC Updater</h1>
+
+<p align="center">
+  Check applications, Windows, drivers and games from one Windows desktop app.
+</p>
+
+<p align="center">
+  <a href="https://github.com/CerealCommitter/Cereal-PC-Updater/releases/latest/download/CerealPCUpdater.exe"><strong>Download for Windows x64</strong></a> ·
+  <a href="https://github.com/CerealCommitter/Cereal-PC-Updater/releases/latest">Release notes and checksum</a> ·
+  <a href="docs/guide.md">User guide</a> ·
+  <a href="docs/build.md">Build and test</a>
+</p>
+
+![Cereal PC Updater showing available updates on a sample PC](docs/overview.png)
+
+## Get started
+
+1. Download **CerealPCUpdater.exe** from [GitHub Releases](https://github.com/CerealCommitter/Cereal-PC-Updater/releases/latest). The first release is **v1.0.0**. It is a portable, unsigned Windows x64 application. Windows may show an unknown publisher warning.
+2. Open the file as a normal user. If the x64 **.NET 11 Desktop Runtime** is missing, the app asks before downloading Microsoft’s installer. You can cancel or [install the runtime manually](https://dotnet.microsoft.com/en-us/download/dotnet/11.0).
+3. Let the first scan finish. Double-click a row to see its source and installed version. The scan does not install updates.
+4. Save your work. Choose **Update** for one item, **Update selected** for checked rows or **Update all on PC** for all automatic offers, including those hidden by search. Review the list before confirming.
+
+**One Windows approval can authorize every item marked Administrator in a batch.** Individual installers may still ask for input. PC update results stay open after verification so you can review failures, retry eligible items and close the window yourself.
+
+## What gets checked?
+
+| Area | Coverage |
+| --- | --- |
+| Applications | WinGet packages plus selected publisher feeds. Install matching offers or review vendor releases. |
+| Windows and drivers | Applicable updates from Windows Update, with installed versions and patch information where available. |
+| Hardware | Local inventory and selected NVIDIA and ASRock release comparisons. Some updates require a manual review. |
+| Games and launchers | Steam and Epic libraries, client status and supported launcher components. Other detected clients include Ubisoft Connect and Xbox. [See game support](docs/guide.md#games). |
+
+The full scan uses Windows PowerShell, WinGet from App Installer, Windows Update and an internet connection. Coverage depends on available catalogs and the software installed on your PC. **Inventory** means an item was found. **Review** means it needs a closer look. Open **Activity** for errors.
+
+## Updating Cereal PC Updater
+
+Select **Check for updates** next to the version in the lower-left sidebar. It compares your copy with the latest stable GitHub release. Open the release page to download a newer version, finish active work, close the app and replace the executable. **Scan for updates** at the top checks the PC itself.
+
+To verify your download, run this in PowerShell from the download folder and compare the result with the checksum for the same release.
+
+```powershell
+Get-FileHash .\CerealPCUpdater.exe -Algorithm SHA256
+```
+
+## Privacy and permissions
+
+Inventory and results are processed locally. Scans contact the relevant catalogs, launcher services and publishers. Some checks include hardware models or software identifiers. The updater’s own version check contacts GitHub. Sign in through the launcher or its supported client. Keep diagnostic logs private.
+
+**Advanced Steam Integration is optional and off by default.** It opens a local developer port that other software on the PC could use to control your signed-in Steam session. Fully exit Steam to close it. Read the [setup instructions and limitations](docs/guide.md#advanced-steam-integration) before enabling it.
+
+[User guide](docs/guide.md) · [Troubleshooting](docs/guide.md#troubleshooting) · [Build instructions](docs/build.md) · [Report a problem](https://github.com/CerealCommitter/Cereal-PC-Updater/issues/new)
+
+Screenshots use sample inventory. Cereal PC Updater is an independent project by CerealCommitter.

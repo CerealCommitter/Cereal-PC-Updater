@@ -1,0 +1,179 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Text.RegularExpressions;
+using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Shell;
+using System.Windows.Threading;
+
+namespace ComputerUpdater;
+
+internal sealed class InstallProgress
+{
+    public int ProcessId;
+    internal TimeSpan RevealHintUntil;
+    internal sealed record Reading(string Stage, double? Fraction = null, string Amount = "", Uri? Url = null,
+        double Received = 0, double Total = 0, bool Minimized = false)
+    {
+        internal string Label => Fraction is double ratio ? $"{Stage} {Percentage(ratio)}%" : Stage;
+        internal static int Percentage(double ratio) => ratio >= 1 ? 100 : Math.Min(99, (int)Math.Floor(ratio * 100 + 1e-9));
+    }
+    volatile Reading reading = new("Preparing update");
+    public string Stage { get => reading.Stage; set => reading = new(value); }
+    internal Reading Latest => reading;
+    internal void Receive(Reading update) => reading = update;
+    public readonly Stopwatch Elapsed = Stopwatch.StartNew();
+    static readonly Regex sizes = new(@"(?<a>\d+(?:\.\d+)?)\s*(?<unitA>[KMGT]?i?B)\s*/\s*(?<b>\d+(?:\.\d+)?)\s*(?<unitB>[KMGT]?i?B)\s*$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+    static readonly Regex percent = new(@"(?:^|\s)(\d{1,3})\s*%\s*$", RegexOptions.NonBacktracking);
+
+    public void Observe(string line)
+    {
+        line = line.Trim();
+        if (line.StartsWith("Downloading ", StringComparison.OrdinalIgnoreCase))
+        {
+            var address = line["Downloading ".Length..].Trim();
+            reading = new("Downloading", Url: Uri.TryCreate(address, UriKind.Absolute, out var url) &&
+                url.Scheme is "http" or "https" ? url : null);
+        }
+        else if (line.Contains("verified installer hash", StringComparison.OrdinalIgnoreCase)) Stage = "Preparing installer";
+        else if (line.Contains("uninstalling previous", StringComparison.OrdinalIgnoreCase)
+            || line.Contains("removing previous", StringComparison.OrdinalIgnoreCase)
+            || line.Contains("starting package uninstall", StringComparison.OrdinalIgnoreCase)) Stage = "Removing old version";
+        else if (line.Contains("Starting package install", StringComparison.OrdinalIgnoreCase)
+            || line.Contains("Starting package upgrade", StringComparison.OrdinalIgnoreCase)) Stage = "Installing";
+        else if (line.Contains("waiting for another", StringComparison.OrdinalIgnoreCase)) Stage = "Waiting for another installer";
+        else if (line.Contains("Successfully installed", StringComparison.OrdinalIgnoreCase) ||
+                 line.Contains("Successfully upgraded", StringComparison.OrdinalIgnoreCase)) Stage = "Finishing";
+        else if (Stage is "Downloading" or "Installing" or "Removing old version")
+        {
+            var size = sizes.Match(line);
+            if (Stage == "Downloading" && size.Success)
+            {
+                double Bytes(string value, string unit)
+                {
+                    if (!double.TryParse(size.Groups[value].Value, CultureInfo.InvariantCulture, out var n)) return double.NaN;
+                    int power = "BKMGT".IndexOf(char.ToUpperInvariant(size.Groups[unit].Value[0]));
+                    return n * Math.Pow(1024, power);
+                }
+                var received = Bytes("a", "unitA");
+                var total = Bytes("b", "unitB");
+                var ratio = received / total;
+                if (ratio is >= 0 and <= 1 && double.IsFinite(total))
+                    reading = new("Downloading", ratio, Regex.Replace(size.Value.Trim(), @"([KMGT])B", "$1iB", RegexOptions.IgnoreCase), reading.Url, received, total);
+            }
+            else if (percent.Match(line) is { Success: true } match && int.TryParse(match.Groups[1].Value, out var number) && number <= 100)
+                reading = new(Stage, number / 100d);
+        }
+    }
+
+    public (string Heading, string Hint, bool Alert) Describe(InstallerWindows windows, Reading? snapshot = null)
+    {
+        var phase = (snapshot ?? Latest).Stage;
+        if (windows.Consent) return ("Check Windows approval", "Check the request and file path. Decline if you’re unsure.", true);
+        if (windows.Minimized || Latest.Minimized) return ("Installer minimized", "Open the installer to check for prompts.", true);
+        if (phase == "Review Windows terms") return (phase, "Switch to the Windows license terms to continue.", true);
+        if (Elapsed.Elapsed.TotalSeconds >= 20 && (snapshot ?? Latest).Fraction == null)
+            return (phase, "Still working. No percentage reported. You can stop waiting if this stalls.", false);
+        if (phase == "Preparing update" && Elapsed.Elapsed.TotalSeconds >= 3)
+            return (phase, "Waiting for WinGet to report progress…", false);
+        return (phase, "", false);
+    }
+}
+
+public partial class MainWindow
+{
+    InstallProgress? current;
+    InstallProgressView? installView;
+    bool stopAfterCurrent;
+    CancellationTokenSource? tracking;
+    internal static string Duration(TimeSpan time) => time.TotalHours >= 1
+        ? $"{(int)time.TotalHours}:{time.Minutes:D2}:{time.Seconds:D2}" : $"{time.Minutes:D2}:{time.Seconds:D2}";
+
+    static async Task<T> WaitForOperation<T>(Task<T> task, CancellationToken token)
+    {
+        await WaitForOperation((Task)task, token);
+        return await task;
+    }
+
+    static async Task WaitForOperation(Task task, CancellationToken token)
+    {
+        try { await task.WaitAsync(token); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            _ = task.ContinueWith(t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+            throw;
+        }
+    }
+
+    void RevealInstaller(object sender, RoutedEventArgs e)
+    {
+        if (current == null) return;
+        var windows = InstallerWindows.Inspect(current.ProcessId);
+        if (!windows.Consent && !windows.Reveal())
+            current.RevealHintUntil = current.Elapsed.Elapsed + TimeSpan.FromSeconds(10);
+    }
+
+    async Task<bool> InstallOne(Entry entry, InstallProgressView view, Func<Entry, InstallProgress, Task<bool>> install)
+    {
+        var progress = new InstallProgress();
+        var meter = new InstallMeter();
+        var rate = new DownloadRate();
+        current = progress;
+        bool alerting = false;
+        string oldStamp = Stamp.Text;
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+        TaskbarItemInfo = new TaskbarItemInfo();
+        void Update()
+        {
+            var windows = capture ? default : InstallerWindows.Inspect(progress.ProcessId);
+            var reading = capture || entry.NeedsAdmin ? progress.Latest : meter.Sample(progress.Latest, windows);
+            var (heading, hint, alert) = progress.Describe(windows, reading);
+            var elapsed = progress.Elapsed.Elapsed;
+            if (elapsed < progress.RevealHintUntil && !windows.Consent) hint = "Use Alt+Tab or the taskbar to switch to the installer.";
+            if (hint.Length == 0) hint = rate.Describe(reading, elapsed.TotalSeconds);
+            if (alert && !alerting)
+            {
+                InstallerWindows.Flash(new WindowInteropHelper(this).Handle);
+                if (alert) System.Media.SystemSounds.Exclamation.Play();
+                Note($"{entry.Name} • {(alert ? heading : hint)}");
+            }
+            alerting = alert;
+            TaskbarItemInfo.ProgressState = alert ? TaskbarItemProgressState.Paused :
+                reading.Fraction != null ? TaskbarItemProgressState.Normal : TaskbarItemProgressState.Indeterminate;
+            TaskbarItemInfo.ProgressValue = reading.Fraction ?? 0;
+            var label = alert ? heading : reading.Label;
+            Title = $"{label} • {entry.Name} — {UpdaterRelease.WindowTitle}";
+            Summary.Text = label;
+            Progress.IsIndeterminate = reading.Fraction == null || alert;
+            Progress.Value = (reading.Fraction ?? 0) * Progress.Maximum;
+            Description.Text = hint.Length == 0 ? entry.Name : hint;
+            Description.ToolTip = entry.Name + " • " + label + (hint.Length == 0 ? "" : "\n" + hint);
+            Stamp.Text = $"{view.Position}   ·   {Duration(elapsed)}   ·   {entry.Name}";
+            bool reveal = windows.Window != 0 && !windows.Consent;
+            ShowInstaller.Visibility = reveal ? Visibility.Visible : Visibility.Collapsed;
+            view.Report(entry, reading, heading, hint, alert, reveal);
+        }
+        Status("Preparing update", entry.Name, "View progress", true);
+        timer.Tick += (_, _) => Update();
+        try
+        {
+            Update();
+            timer.Start();
+            return await WaitForOperation(install(entry, progress), tracking!.Token);
+        }
+        finally
+        {
+            timer.Stop();
+            Progress.IsIndeterminate = true;
+            Progress.Value = 0;
+            Note($"{entry.Name} • {progress.Elapsed.Elapsed.TotalSeconds:N0}s elapsed");
+            current = null;
+            Title = UpdaterRelease.WindowTitle;
+            Stamp.Text = oldStamp;
+            TaskbarItemInfo = null;
+            ShowInstaller.Visibility = Visibility.Collapsed;
+            Action.IsEnabled = false;
+        }
+    }
+}

@@ -1,0 +1,421 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Threading;
+
+namespace ComputerUpdater;
+
+public partial class MainWindow
+{
+    async Task BatchTests(Action<string, FrameworkElement> captureView)
+    {
+        static void Check(bool result, string text)
+        {
+            if (!result) throw new InvalidOperationException(text);
+        }
+        static Entry App(string name) => new()
+        {
+            Group = "Applications",
+            Name = name,
+            Package = "Fixture." + name,
+            Current = "1.0",
+            Target = "2.0",
+            Source = "WinGet • Fixture." + name
+        };
+        static string Body(DependencyObject node)
+        {
+            if (node is TextBlock t) return t.Text;
+            return string.Join("\n", Enumerable.Range(0, VisualTreeHelper.GetChildrenCount(node))
+                .Select(i => Body(VisualTreeHelper.GetChild(node, i))));
+        }
+        static string Line(string name, string id, string version) => name.PadRight(32) + id.PadRight(35) + version.PadRight(14);
+        string catalog = string.Join('\n', Line("Name", "Id", "Version") + "Available", new string('-', 95),
+            Line("Editor", "Fixture.Editor", "2.0"), Line("Player", "Fixture.Player", "2.0"));
+        var editor = App("Editor");
+        var player = App("Player");
+        var fail = App("Fail");
+        var third = App("Browser");
+        List<Entry> batch = [editor, fail, third, player];
+        Scanner.AssignScopes(batch, [editor, fail, third], [player]);
+        Check(editor.NeedsAdmin && !player.NeedsAdmin && player.InstallScope == "user", "Scope isolation");
+        Check(!new BatchSession.Job("--id", "2", "").Valid && !new BatchSession.Job("App.Name", "--force", "").Valid &&
+            !new BatchSession.Job("App.Name", "2", "bad").Valid && new BatchSession.Job("", "", Guid.NewGuid() + ".1").Valid,
+            "Invalid helper plan validation");
+        Check(Scanner.InstallResult(3010, "") && Scanner.InstallResult(unchecked((int)0x8A150109), "") && !Scanner.InstallResult(0, ""), "Restart handling");
+        try { Scanner.InstallResult(unchecked((int)0x8A15010A), ""); throw new Exception("Missing restart block"); }
+        catch (RestartBeforeInstallException) { }
+
+        Check(WindowsUpdates.CallbackRejected(new InvalidCastException()) &&
+            WindowsUpdates.CallbackRejected(new ArgumentException()) &&
+            !WindowsUpdates.CallbackRejected(new UnauthorizedAccessException()), "Handle only callback rejection HRESULTs");
+        var terms = WindowsUpdates.TermsWindow("Sample Windows update", new string('x', 10000));
+        var termsPanel = (DockPanel)terms.Content;
+        Check(termsPanel.Children.OfType<TextBox>().Single() is { IsReadOnly: true, VerticalScrollBarVisibility: ScrollBarVisibility.Auto } &&
+            termsPanel.Children.OfType<StackPanel>().Single().Children.OfType<Button>().Single(x => x.IsDefault).IsCancel,
+            "Terms must be scrollable and default to decline");
+        terms.Close();
+        using (var cancel = new CancellationTokenSource())
+        {
+            cancel.Cancel();
+            try { await Scanner.CheckScopes([editor], cancel.Token); throw new Exception("Canceled scope check ran"); }
+            catch (OperationCanceledException) { }
+            Scanner.AssignScopes(batch, [editor, fail, third], [player]);
+        }
+        using (var cancel = new CancellationTokenSource())
+        {
+            var fixture = Scanner.Run(System.IO.Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
+                15, cancel.Token, "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 10");
+            cancel.CancelAfter(150);
+            try { await fixture.WaitAsync(TimeSpan.FromSeconds(4)); throw new Exception("Scan process ignored cancellation"); }
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+        }
+        var unusual = new List<Entry>();
+        Scanner.Merge(unusual, catalog + "\n" + Line("Unusual", "Fixture.Unusual", "1.0") + "2.0~rc1" +
+            "\n" + Line("Valid", "Fixture.Valid", "1.0") + "2.0");
+        Check(unusual.Single(x => x.Name == "Unusual") is { Ready: false, NeedsReview: true } &&
+            unusual.Single(x => x.Name == "Valid").Ready, "Invalid helper versions must not affect other offers");
+        Note("License display, scope cancellation and invalid offer isolation tests passed");
+
+        string confirmation = "";
+        void CancelConfirmation(bool screenshot)
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+            {
+                var dialog = OwnedWindows.Cast<Window>().Single(x => x.Title == "Confirm updates");
+                confirmation = Body(dialog);
+                if (screenshot) captureView("batch-confirm.local.png", (FrameworkElement)dialog.Content);
+                dialog.DialogResult = false;
+            }));
+        }
+        CancelConfirmation(true);
+        Check(!ConfirmUpdates(batch) && confirmation.Contains("only once") && confirmation.Contains("3 updates marked Administrator") &&
+            confirmation.Contains("Your account"), "Missing single approval warning");
+
+        var pruning = new List<Entry>(batch) { App("Uncertain") };
+        static IEnumerable<T> Find<T>(DependencyObject root) where T : DependencyObject
+        {
+            if (root is T match) yield return match;
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+                foreach (var child in Find<T>(VisualTreeHelper.GetChild(root, i))) yield return child;
+        }
+        bool pruned = false;
+        _ = Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+        {
+            var dialog = OwnedWindows.Cast<Window>().Single(x => x.Title == "Confirm updates");
+            var boxes = Find<CheckBox>(dialog).ToList();
+            var button = Find<Button>(dialog).Single(x => x.IsDefault);
+            var initial = Equals(button.Content, "Install 4") && boxes.Count(x => !x.IsEnabled) == 2;
+            boxes.Single(x => x.Content is TextBlock t && t.Text.Contains("Editor")).IsChecked = false;
+            pruned = initial && Equals(button.Content, "Install 3") && Body(dialog).Contains("2 updates marked Administrator");
+            dialog.DialogResult = true;
+        }));
+        Check(ConfirmUpdates(pruning) && pruned && pruning.SequenceEqual(new[] { fail, third, player }),
+            "Only selected and eligible jobs may be approved");
+        Note("Batch exclusions, live counts and selection tests passed");
+
+        // The probe starts the packaged executable with no elevation and cannot launch installers.
+        using var session = new BatchSession(batch, probe: true);
+        var progress = new InstallProgress();
+        Check(!await session.Install(editor, progress) && progress.Latest.Fraction == .5, "Helper progress");
+        int pid = session.WorkerId;
+        Check(pid > 0, "Missing batch process");
+        try { await session.Install(third, progress); throw new Exception("Accepted the wrong package"); }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("order")) { }
+        try { await session.Install(fail, progress); throw new Exception("Expected a helper failure"); }
+        catch (BatchInstallException ex) when (ex.Message == "Simulated failure" && ex.Explanation.Contains("in use")) { }
+        Check(pid == session.WorkerId && !await session.Install(third, progress) && session.WorkerId == 0, "Helper reuse and cleanup");
+        Note("Single helper, restricted plan, progress and continuation tests passed");
+
+        var fourth = App("Fourth");
+        fourth.InstallScope = "machine";
+        using (var skipping = new BatchSession([editor, third, fail, fourth], probe: true))
+        {
+            await skipping.Skip(editor);
+            Check(skipping.WorkerId == 0 && !await skipping.Install(third, progress), "Skip before approval");
+            var helper = skipping.WorkerId;
+            await skipping.Skip(fail);
+            Check(helper > 0 && helper == skipping.WorkerId && !await skipping.Install(fourth, progress) && skipping.WorkerId == 0,
+                "Skip a job in an approved batch without changing helpers");
+        }
+        var sample = new Entry
+        {
+            Name = "Greenshot 1.3.315",
+            Current = "1.3.315",
+            Target = "1.3.328",
+            Group = "Applications",
+            Package = "Greenshot.Greenshot",
+            Icon = "\"C:\\Apps\\Greenshot\\Greenshot.exe\",0",
+            InstallDir = @"C:\Apps\Greenshot\"
+        };
+        Check(RunningApplications.Image(sample) == @"C:\Apps\Greenshot\Greenshot.exe", "Greenshot icon path");
+        sample.Icon = "\"C:\\Apps\\Greenshot\\Greenshot.exe,0\"";
+        sample.InstallDir = "";
+        Check(RunningApplications.Image(sample) == @"C:\Apps\Greenshot\Greenshot.exe", "Icon index inside quotes without directory fallback");
+        var invalidIcon = App("Example");
+        invalidIcon.Icon = @"C:\Apps\Example\unins000.exe";
+        Check(RunningApplications.Image(invalidIcon) == null, "Uninstallers are not running apps");
+        invalidIcon.Icon = @"C:\Apps\Other\Other.exe";
+        Check(RunningApplications.Image(invalidIcon) == null, "Unrelated icon without installation directory");
+        var sharedHost = App("pwsh");
+        sharedHost.InstallDir = @"C:\Apps\Shell";
+        Check(RunningApplications.Image(sharedHost) == null, "Directory fallback excludes shared hosts");
+        const string output = "0x8A150006 Successfully verified installer hash\nInstaller failed with exit code: 1";
+        var blocked = UpdateErrors.Describe(sample, output, "Setup has detected that Greenshot is currently running.");
+        Check(blocked.Contains("system tray") && !blocked.Contains("0x") &&
+            !UpdateErrors.Describe(sample, output, "").Contains("running") &&
+            UpdateErrors.Describe(sample, "0x8A150011", "").Contains("integrity") &&
+            UpdateErrors.Describe(sample, "0x8A150102", "").Contains("Another installation"),
+            "Actionable errors must distinguish running apps from generic failures");
+
+        Check(!UpdateErrors.Describe(sample, "Installer failed with exit code: 5", "").Contains("denied") &&
+            UpdateErrors.Describe(sample, "Installer failed with exit code: 5", "Access is denied").Contains("denied"),
+            "Ambiguous installer exit codes require supporting evidence");
+        bool wrapped = false;
+        foreach (var (buttonText, expected) in new[] { ("Skip this application", RunningChoice.Skip),
+            ("Cancel remaining updates", RunningChoice.Cancel), ("Close and update", RunningChoice.Close),
+            ("Check again", RunningChoice.Check), ("Try without closing", RunningChoice.TryOpen) })
+        {
+            _ = Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+            {
+                var dialog = OwnedWindows.Cast<Window>().Single(x => x.Title == "Application running");
+                if (buttonText == "Skip this application") captureView("running-app.local.png", (FrameworkElement)dialog.Content);
+                if (buttonText == "Try without closing")
+                {
+                    dialog.FontSize = 19;
+                    dialog.UpdateLayout();
+                    var footer = Find<WrapPanel>(dialog).Single();
+                    var controls = footer.Children.Cast<Button>().ToArray();
+                    wrapped = controls.All(b => b.Margin.Top >= 6 && b.ActualWidth <= footer.ActualWidth) &&
+                        controls.Last().TranslatePoint(new Point(), footer).Y > controls.First().ActualHeight;
+                }
+                var button = Find<Button>(dialog).FirstOrDefault(x => Equals(x.Content, buttonText));
+                if (button == null) { dialog.DialogResult = false; return; }
+                button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }));
+            Check(AskRunning(sample, RunningApplications.Image(sample)!, 1, buttonText == "Check again" ? "Close it manually." : "", this, true) == expected,
+                "Running app choice " + buttonText);
+        }
+        Check(wrapped, "Large running-app buttons wrap with space between rows");
+        await PreflightTests(sample);
+        Note("Running application choices, administrator skips and installer explanation tests passed");
+
+        var soft = App("Restart");
+        soft.InstallScope = "machine";
+        using (var continuing = new BatchSession([soft, third], probe: true))
+        {
+            Check(await continuing.Install(soft, progress) && continuing.WorkerId > 0 && !await continuing.Install(third, progress),
+                "Helper must survive a restart-to-finish result");
+        }
+
+        int prompts = 0;
+        using var canceled = new BatchSession(batch)
+        {
+            Launch = info =>
+            {
+                Check(info.Verb == "runas", "Wrong approval request");
+                prompts++;
+                throw new System.ComponentModel.Win32Exception(1223);
+            }
+        };
+        foreach (var app in batch.Where(x => x.NeedsAdmin))
+        {
+            try { await canceled.Install(app, progress); throw new Exception("Approval cancellation ignored"); }
+            catch (BatchSkippedException ex) when (ex.Voluntary) { }
+        }
+        Check(prompts == 1 && canceled.WorkerId == 0, "Canceled approval must not repeat");
+        Note("One administrator request and cancellation tests passed");
+
+        var original = items;
+        try
+        {
+            var verification = new TaskCompletionSource<string>();
+            var backgroundTask = RunUpdates([App("Editor"), App("Player")], (_, _) => Task.FromResult(false), () => verification.Task);
+            var results = installView!.Window;
+            bool closed = false;
+            results.Closed += (_, _) => closed = true;
+            results.Hide();
+            Check(installView.NeedsAlert, "Hidden results need a taskbar signal");
+            WindowState = WindowState.Minimized;
+            verification.SetResult(catalog);
+            await backgroundTask;
+            results.UpdateLayout();
+            Check(WindowState != WindowState.Minimized && results.IsVisible && Body(results).Contains("2 verified   ·   0 failed   ·   0 skipped") &&
+                !Body(results).Contains("Closing…"), "Show verified results after background updates");
+            Find<Button>(results).Single(x => Equals(x.Content, "Close")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(closed && lastResults == null, "Close button dismisses the completed batch");
+            var declined = App("Decline");
+            declined.InstallScope = "machine";
+            using (var termsProbe = new BatchSession([declined], probe: true))
+            {
+                await RunUpdates([declined], termsProbe.Install, () => Task.FromResult(catalog), termsProbe);
+                Check(lastResults!.Window.Title == "Updates finished, 1 skipped" &&
+                    Equals(lastResults.Retry.Content, "Retry skipped (1)"), "Declined terms are a user choice");
+                lastResults.Window.Close();
+            }
+            var scanIssues = problems;
+            await RunUpdates([App("Editor")], (_, _) => Task.FromResult(false),
+                () => Task.FromException<string>(new System.IO.IOException("Catalog unavailable")));
+            Check(problems == scanIssues && lastResults!.Window.Title == "Updates need attention",
+                "Verification failures must not change the previous scan");
+            lastResults!.Window.Close();
+
+            items = [editor, fail, player];
+            var start = new TaskCompletionSource<bool>();
+            int calls = 0;
+            var task = RunUpdates(items, (entry, _) =>
+            {
+                calls++;
+                if (entry == fail) throw new InvalidOperationException("Installer reported an error.");
+                return entry == editor ? start.Task : Task.FromResult(false);
+            }, () => Task.FromResult(catalog));
+            var view = installView!;
+            view.Report(editor, new("Installing"), "Installing", "", false, true);
+            view.Window.FontSize = 19;
+            view.Window.UpdateLayout();
+            var buttons = Find<Button>(view.Window).Where(b => b.IsVisible).ToArray();
+            Check(buttons.Length == 4 && buttons.All(b =>
+            {
+                var edge = b.TranslatePoint(new Point(b.ActualWidth, b.ActualHeight), view.Window);
+                return edge.X <= view.Window.ActualWidth && edge.Y <= view.Window.ActualHeight;
+            }), "Large-text installer controls fit");
+            view.Window.FontSize = 14;
+            view.Window.WindowState = WindowState.Minimized;
+            Check(view.NeedsAlert, "Minimized results need a taskbar signal");
+            start.SetResult(false);
+            await task;
+            Check(view.Window.WindowState == WindowState.Normal, "Restore minimized failure summary");
+            view.Window.UpdateLayout();
+            Check(calls == 3 && view.Retry.IsVisible && Body(view.Window).Contains("2 verified   ·   1 failed   ·   0 skipped"), "Failure summary");
+            captureView("batch-results.local.png", (FrameworkElement)view.Window.Content);
+            CancelConfirmation(false);
+            view.Retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(confirmation.Contains("Fail") && !confirmation.Contains("Editor") && !confirmation.Contains("Player"), "Retry selection");
+            Check(view.Window.IsVisible && fail.InstallScope == "", "Retry cancellation restores results and clears stale scope");
+            Status("Checking", "", "", true);
+            Check(!view.Retry.IsEnabled, "Disable retry while scanning");
+            ShowSummary();
+            Check(view.Retry.IsEnabled, "Restore retry after scanning");
+            items = [];
+            view.Retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            view.Window.UpdateLayout();
+            Check(Body(view.Window).Contains("2 verified") && Body(view.Window).Contains("No matching updates remain"),
+                "Retry after a rescan must preserve totals");
+            closed = false;
+            view.Window.Closed += (_, _) => closed = true;
+            foreach (var decision in new[] { AppDecision.Skip, AppDecision.Cancel })
+            {
+                var gate = new TaskCompletionSource<AppDecision>();
+                var invoked = new List<string>();
+                task = RunUpdates([sample, App("Player")], (item, _) =>
+                {
+                    invoked.Add(item.Name);
+                    return Task.FromResult(false);
+                }, () => Task.FromResult(catalog), prepare: (item, _) =>
+                    item == sample ? gate.Task : Task.FromResult(AppDecision.Proceed));
+                view = installView!;
+                gate.SetResult(decision);
+                await task;
+                Check(decision == AppDecision.Skip ? invoked.SequenceEqual(["Player"]) : invoked.Count == 0,
+                    "Running app decision must control queue dispatch");
+                Check(closed, "A new confirmed batch replaces previous results");
+                if (decision == AppDecision.Skip)
+                    Check(view.Retry.IsVisible && Equals(view.Retry.Content, "Retry skipped (1)") &&
+                        view.Window.Title == "Updates finished, 1 skipped", "Voluntary skip is neutral and retryable");
+                else Check(Equals(view.Retry.Content, "Retry skipped (2)"), "Cancel preserves every unstarted item");
+                view.Window.Close();
+            }
+            async Task CheckRetry(bool voluntary)
+            {
+                var skip = App("Skipped");
+                var error = App("Failed");
+                var cancel = App("Cancel");
+                var offers = voluntary ? new List<Entry> { skip, error, cancel } : [error, skip];
+                await RunUpdates(offers, (entry, _) => entry == error
+                    ? Task.FromException<bool>(new InvalidOperationException("Sample failure"))
+                    : Task.FromException<bool>(new BatchSkippedException("Not eligible")),
+                    () => Task.FromResult(catalog), prepare: (item, _) => Task.FromResult(
+                        item == cancel ? AppDecision.Cancel : item == skip && voluntary ? AppDecision.Skip : AppDecision.Proceed));
+                var finished = lastResults!;
+                Check(Equals(finished.Retry.Content, voluntary ? "Retry updates (3)" : "Retry failed (1)"),
+                    "Retry label must describe only eligible jobs");
+                finished.Window.Close();
+            }
+            await CheckRetry(true);
+            await CheckRetry(false);
+            await RunUpdates([App("Editor")], (_, _) => throw new Exception("Unexpected dispatch"),
+                () => Task.FromResult(catalog), prepare: (_, _) => Task.FromResult(AppDecision.Cancel));
+            Check(lastResults!.Window.Title == "Update canceled" && Equals(lastResults.Retry.Content, "Retry skipped (1)"), "Single cancel result");
+            lastResults.Window.Close();
+            var gateStop = new TaskCompletionSource<AppDecision>();
+            var stopped = RunUpdates([App("Editor"), App("Player")], (_, _) => throw new Exception("Unexpected dispatch"),
+                () => Task.FromResult(catalog), prepare: (_, _) => gateStop.Task);
+            view = installView!;
+            view.Stop.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            gateStop.SetResult(AppDecision.Skip);
+            await stopped;
+            view.Window.UpdateLayout();
+            Check(Body(view.Window).Contains("Queue stopped.") && Equals(view.Retry.Content, "Retry skipped (2)"),
+                "Stop then skip should retain the stop reason");
+            view.Window.Close();
+            Note("Retry eligibility, voluntary stop and single cancel tests passed");
+            var restart = new TaskCompletionSource<bool>();
+            calls = 0;
+            var pending = App("Editor");
+            task = RunUpdates([pending, App("Player")], (_, _) => ++calls == 1 ? restart.Task : Task.FromResult(false), () => Task.FromResult(catalog));
+            view = installView!;
+            restart.SetResult(true);
+            await task;
+            Check(calls == 2 && view.Window.Title == "Restart required" && !view.Retry.IsVisible &&
+                Body(view.Window).Contains("1 verified") && pending.Current == "1.0" && pending.Target == "2.0" && !pending.Ready,
+                "Restart to finish must preserve versions and allow compatible updates");
+            view.Window.Close();
+            foreach (int code in new[] { 1641, unchecked((int)0x8A15010A), unchecked((int)0x8A15010B) })
+            {
+                calls = 0;
+                var signal = new TaskCompletionSource<bool>();
+                task = RunUpdates([App("Editor"), App("Player")], async (_, _) =>
+                {
+                    calls++;
+                    await signal.Task;
+                    return Scanner.InstallResult(code, "");
+                }, () => Task.FromResult(catalog));
+                view = installView!;
+                signal.SetResult(true);
+                await task;
+                Check(calls == 1 && view.Window.Title == "Restart required", "Restart block");
+                view.Window.Close();
+            }
+            var interrupted = App("Disconnect");
+            interrupted.InstallScope = "machine";
+            using (var broken = new BatchSession([interrupted, third], probe: true))
+            {
+                task = RunUpdates([interrupted, third], broken.Install, () => Task.FromResult(catalog), broken);
+                view = installView!;
+                await task.WaitAsync(TimeSpan.FromSeconds(12));
+                view.Window.UpdateLayout();
+                Check(interrupted.AwaitingCheck && !interrupted.Ready && !view.Retry.IsVisible &&
+                    Body(view.Window).Contains("1 skipped") && stopAfterCurrent, "Disconnected installer must not allow immediate retry");
+                view.Window.Close();
+            }
+            Note("Helper disconnect and Windows callback rejection tests passed");
+            var stuck = new TaskCompletionSource<bool>();
+            var hung = App("Stuck");
+            calls = 0;
+            task = RunUpdates([hung, App("Player")], (_, _) => { calls++; return stuck.Task; }, () => Task.FromResult(catalog));
+            view = installView!;
+            stopAfterCurrent = true;
+            tracking!.Cancel();
+            await task.WaitAsync(TimeSpan.FromSeconds(2));
+            Check(!busy && !installing && !view.Retry.IsVisible && calls == 1 && !hung.Ready && hung.Current == "1.0" && !stuck.Task.IsCompleted,
+                "Stop waiting must detach safely");
+            stuck.SetResult(false);
+            view.Window.Close();
+            Note("Batch warning, totals, retry and restart tests passed");
+        }
+        finally
+        {
+            items = original;
+            ShowSummary();
+        }
+    }
+}
