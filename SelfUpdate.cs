@@ -86,12 +86,16 @@ internal static class SelfUpdate
     }
 
     // The old version returns if the new one can't take its place or start.
-    internal static async Task Install(string exe, Func<string, Task> start)
+    internal static async Task Install(string exe, Func<string, Task> start, CancellationToken token = default, int attempts = 40)
     {
         string fresh = Fresh(exe), old = Old(exe);
         try
         {
-            File.Delete(old);
+            token.ThrowIfCancellationRequested();
+            // Another copy may have opened during the download.
+            if (OtherCopyRunning(exe)) throw new InvalidDataException("Another copy of Cereal PC Updater is open. Close it, then try again.");
+            if (File.Exists(old) && !TryDelete(old))
+                throw new InvalidDataException("The previous version is still closing. Wait a moment, then try again.");
             File.Move(exe, old);
         }
         catch { TryDelete(fresh); throw; }
@@ -102,20 +106,51 @@ internal static class SelfUpdate
         }
         catch
         {
-            File.Move(old, exe, true);
+            // Antivirus or crash reporting can briefly hold a file that failed to start.
+            for (int i = 1; ; i++)
+            {
+                try { File.Move(old, exe, true); break; }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    if (i >= attempts)
+                        throw new InvalidDataException($"The new version couldn’t start and the current version couldn’t be put back. Close this app, then rename {Path.GetFileName(old)} to {Path.GetFileName(exe)} in {Path.GetDirectoryName(exe)}, replacing the file there.", ex);
+                }
+                await Task.Delay(250);
+            }
             TryDelete(fresh);
             throw;
         }
     }
 
-    internal static async Task Start(string exe)
+    static string ReadyName(string exe) => @"Local\CerealPCUpdater-ready-" +
+        Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(exe.ToUpperInvariant())))[..32];
+
+    // Only an opened window proves the new version works. A running process may just be showing an error or .NET setup.
+    // Later releases must keep calling Opened, or this version will restore itself.
+    internal static async Task Start(string exe, int grace = 15000)
     {
+        using var ready = new EventWaitHandle(false, EventResetMode.ManualReset, ReadyName(exe));
         using var process = Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe)! })
             ?? throw new IOException("The new version didn’t start.");
-        using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-        try { await process.WaitForExitAsync(wait.Token); }
-        catch (OperationCanceledException) { return; }
-        if (process.ExitCode != 0) throw new IOException("The new version closed unexpectedly.");
+        while (!process.HasExited)
+        {
+            if (ready.WaitOne(0)) return;
+            await Task.Delay(100);
+        }
+        // .NET setup closes this process and opens the app again.
+        for (int waited = 0; process.ExitCode == 0 && waited < grace; waited += 100)
+        {
+            if (ready.WaitOne(0)) return;
+            await Task.Delay(100);
+        }
+        if (!ready.WaitOne(0)) throw new IOException("The new version closed before it finished opening.");
+    }
+
+    internal static void Opened(string exe)
+    {
+        if (EventWaitHandle.TryOpenExisting(ReadyName(exe), out var ready))
+            using (ready) ready.Set();
+        _ = Task.Run(() => Cleanup(exe));
     }
 
     // Another copy may be mid-update, or need this file to start its administrator helper.
@@ -206,7 +241,7 @@ public partial class MainWindow
                 await SelfUpdate.Download(client, asset, release.Version, exe, progress, cancel.Token);
                 close.IsEnabled = false;
                 row.Display("Restarting", "The new version is verified and opening now…");
-                await SelfUpdate.Install(exe, start);
+                await SelfUpdate.Install(exe, start, cancel.Token);
                 done = true;
             }
             catch (OperationCanceledException) { }

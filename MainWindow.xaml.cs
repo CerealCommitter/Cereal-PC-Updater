@@ -78,6 +78,7 @@ public partial class MainWindow : Window
         Menu();
         Loaded += async (_, _) =>
         {
+            if (!capture && Environment.ProcessPath is { } exe) SelfUpdate.Opened(exe);
             if (!capture && !ConfirmAgreement(UserAgreement.FilePath)) { Close(); return; }
             if (!capture) InitializeSteam();
             if (!offline) await Refresh();

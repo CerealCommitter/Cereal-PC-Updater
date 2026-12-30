@@ -39,7 +39,7 @@ internal static partial class GameStores
     }
 
     static string Value(string text, string field) => ReadFields(text).GetValueOrDefault(field, "");
-    static bool Numeric(string id) => ulong.TryParse(id, out var number) && number != 0;
+    internal static bool Numeric(string id) => ulong.TryParse(id, out var number) && number != 0;
     static Entry Warning(string store, string detail) => new() { Group = "Warning", Name = store, Store = store, Current = detail };
     static Entry Row(string store, string name, string id, string version, bool client = false) => new()
     {

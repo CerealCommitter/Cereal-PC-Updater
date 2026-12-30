@@ -76,10 +76,38 @@ public partial class MainWindow
             await Get(Server(payload));
             Check(await Rejects<IOException>(() => SelfUpdate.Install(exe, _ => throw new IOException("blocked"))) && Kept(), "restore the old version");
 
-            // The running version stays in place while it is locked against deletion, as a live executable is.
+            // A new file that is briefly held still gets replaced. One that stays held is explained.
+            async Task Hold(string path, int time)
+            {
+                var held = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                _ = Task.Delay(time).ContinueWith(_ => held.Dispose());
+                await Task.Yield();
+                throw new IOException("blocked");
+            }
+            await Get(Server(payload));
+            Check(await Rejects<IOException>(() => SelfUpdate.Install(exe, path => Hold(path, 700))) && Kept(), "retry the restore");
+            await Get(Server(payload));
+            Check(await Rejects<InvalidDataException>(() => SelfUpdate.Install(exe, path => Hold(path, 1500), attempts: 2)) &&
+                File.ReadAllText(SelfUpdate.Old(exe)) == "old", "explain a failed restore");
+            await Task.Delay(1500);
+            Reset();
+            await Get(Server(payload));
+            Check(await Rejects<OperationCanceledException>(() => SelfUpdate.Install(exe, _ => Task.CompletedTask, new(true))) && Kept(), "cancel before the swap");
+            await Get(Server(payload));
+            File.WriteAllText(SelfUpdate.Old(exe), "older");
+            using (new FileStream(SelfUpdate.Old(exe), FileMode.Open, FileAccess.Read, FileShare.Read))
+                Check(await Rejects<InvalidDataException>(() => SelfUpdate.Install(exe, _ => Task.CompletedTask)) && File.ReadAllText(exe) == "old", "wait for the previous version");
+            Reset();
+
+            // Nothing changes when the current file can't be renamed.
             await Get(Server(payload));
             using (new FileStream(exe, FileMode.Open, FileAccess.Read, FileShare.Read))
                 Check(await Rejects<IOException>(() => SelfUpdate.Install(exe, _ => Task.CompletedTask)) && File.ReadAllText(exe) == "old", "keep a file that cannot move");
+            Check(Kept(), "discard the unused download");
+
+            // Neither an error nor a clean exit counts as opening.
+            Check(await Rejects<IOException>(() => SelfUpdate.Start(Path.Combine(Environment.SystemDirectory, "where.exe"), 300)) &&
+                await Rejects<IOException>(() => SelfUpdate.Start(Path.Combine(Environment.SystemDirectory, "hostname.exe"), 300)), "require an open window");
 
             Reset();
             string? started = null;
@@ -90,34 +118,46 @@ public partial class MainWindow
             Check(folder.GetFiles().Length == 1, "remove the previous version");
 
             Reset();
-            void Finish(Action<Window, Button[]> act) => Dispatcher.BeginInvoke(async () =>
+            // Acts once the window is ready, however long that takes.
+            void Finish(Func<Window, Button[], bool> ready, Action<Window, Button[]> act) => Dispatcher.BeginInvoke(async () =>
             {
-                await Task.Delay(400);
-                var win = OwnedWindows.Cast<Window>().Single();
-                var grid = (Grid)((Grid)win.Content).Children[0];
-                act(win, grid.Children.OfType<StackPanel>().Last().Children.OfType<Button>().ToArray());
+                while (true)
+                {
+                    await Task.Delay(50);
+                    if (OwnedWindows.Cast<Window>().SingleOrDefault() is not { IsLoaded: true } win) continue;
+                    var grid = (Grid)((Grid)win.Content).Children[0];
+                    var buttons = ((Panel)grid.Children[^1]).Children.OfType<Button>().ToArray();
+                    if (!ready(win, buttons)) continue;
+                    act(win, buttons);
+                    return;
+                }
             });
             bool explained = false;
-            Finish((win, buttons) => { explained = buttons[0].IsVisible && Equals(buttons[1].Content, "Close"); win.Close(); });
+            Finish((_, buttons) => Equals(buttons[1].Content, "Close"), (win, buttons) => { explained = buttons[0].IsVisible; win.Close(); });
             Check(!RunSelfUpdate(release, exe, Server(tampered), _ => Task.CompletedTask) && explained && Kept(), "explain a failure");
             var stuck = new HttpClient(new SampleGitHub(_ => new(HttpStatusCode.OK) { Content = new StreamContent(new StuckStream()) }));
-            Finish((_, buttons) => buttons[1].RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
+            Finish((_, _) => true, (_, buttons) => buttons[1].RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
             Check(!RunSelfUpdate(release, exe, stuck, _ => Task.CompletedTask) && Kept(), "cancel a download");
 
             // The check offers the install and declining it changes nothing.
             sampleRelease = new(new Version(99, 0, 0), "v99.0.0", asset);
             bool offered = false;
-            _ = Dispatcher.BeginInvoke(async () =>
+            void Offers(params object[] expected)
             {
-                await Task.Delay(500);
-                var win = OwnedWindows.Cast<Window>().Single();
-                var grid = (Grid)((Grid)win.Content).Children[0];
-                offered = win.Title == "Update available" && grid.Children.OfType<WrapPanel>().Single().Children.OfType<Button>()
-                    .Select(x => x.Content).SequenceEqual(new object[] { "Not now", "View release on GitHub", "Download and install" });
-                win.DialogResult = false;
-            });
-            UpdaterCheck.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                offered = false;
+                Finish((_, _) => true, (win, buttons) =>
+                {
+                    offered = win.Title == "Update available" && buttons.Select(x => x.Content).SequenceEqual(expected);
+                    win.DialogResult = false;
+                });
+                UpdaterCheck.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }
+            Offers("Not now", "View release on GitHub", "Download and install");
             Check(offered && UpdaterCheck.IsEnabled, "offer the new version");
+            busy = true;
+            try { Offers("Close", "View release on GitHub"); }
+            finally { busy = false; }
+            Check(offered, "wait for a scan or update");
             Note("Self update download, verification, swap, rollback and prompt tests passed");
         }
         finally

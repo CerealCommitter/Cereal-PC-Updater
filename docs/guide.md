@@ -25,9 +25,9 @@ Since v1.0.1, the app shows a responsibility agreement the first time you open t
 
 ### Checking the updater itself
 
-Click **Check for updates** next to the version at the bottom of the sidebar. This sends a request to GitHub’s public Releases API without sending your inventory. You’ll see the installed and latest stable versions. Since v1.0.2, choose **Download and install** to update. The app downloads the new version into its own folder, checks the size, SHA-256 and version against the GitHub release, replaces itself under the same file name and restarts. If a check fails or the new version can’t start, the current version stays. The previous version is removed after the restart. **View release on GitHub** opens the release notes and download in your browser.
+Click **Check for updates** next to the version at the bottom of the sidebar. This sends a request to GitHub’s public Releases API without sending your inventory. You’ll see the installed and latest stable versions. Since v1.0.2, choose **Download and install** to update. The app downloads the new version into its own folder, checks the size, SHA-256 and version against the GitHub release, replaces itself under the same file name and restarts. If a check fails or the new version can’t start, the current version stays. The previous version is removed once the new one opens. **View release on GitHub** opens the release notes and download in your browser.
 
-If the app is in a folder that needs administrator access, such as Program Files, move it to a folder you can edit or replace the file yourself. Close other open copies of the app before updating.
+If the app is in a folder that needs administrator access, such as Program Files, move it to a folder you can edit or replace the file yourself. Close other open copies of the app and let any scan finish before updating.
 
 Preview builds are excluded. If an update is running or another dialog is open when the check finishes, the result appears beside the version instead of in a new window. Check again when you are done to install it.
 

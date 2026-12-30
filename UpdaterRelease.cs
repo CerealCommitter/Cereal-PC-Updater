@@ -123,7 +123,7 @@ public partial class MainWindow
             detail = $"Cereal PC Updater\nInstalled   v{UpdaterRelease.Current}\nLatest stable   v{release.Version}";
             if (release.Version > UpdaterRelease.Current)
             {
-                if (release.Asset != null && Path.GetExtension(Environment.ProcessPath) is ".exe") offer = release;
+                if (release.Asset != null && Environment.ProcessPath?.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) == true) offer = release;
                 detail += offer != null
                     ? $"\n\nThe new version replaces this one in {Path.GetDirectoryName(Environment.ProcessPath)} and the app restarts. Your settings are kept."
                     : "\n\nDownload the new executable from GitHub Releases. Finish any active updates and close this app before replacing it.";
@@ -156,19 +156,25 @@ public partial class MainWindow
             AutomationProperties.SetName(UpdaterCheck, $"{heading}. Check for Cereal PC Updater updates again");
             return;
         }
+        // A scan or update that is still starting could launch a helper from the file being replaced.
+        if (offer != null && busy)
+        {
+            detail = $"Cereal PC Updater\nInstalled   v{UpdaterRelease.Current}\nLatest stable   v{offer.Version}\n\nWait for the current scan or update to finish, then check again to install it.";
+            offer = null;
+        }
         if (offer == null)
         {
             if (Dialog(heading, PanelText(detail), button, cancelLabel: "Close")) Open(link);
             return;
         }
         var notes = Btn("View release on GitHub", () => Open(link));
-        if (!Dialog(heading, PanelText(detail), "Download and install", alternate: notes, cancelLabel: "Not now") || capture) return;
+        if (!Dialog(heading, PanelText(detail), "Download and install", alternate: notes, cancelLabel: "Not now") || capture || busy || installing) return;
         var exe = Environment.ProcessPath!;
         if (SelfUpdate.OtherCopyRunning(exe))
         {
             Dialog("Close the other copy first", PanelText("Another copy of Cereal PC Updater is open. Close it, then check for updates again."));
             return;
         }
-        if (RunSelfUpdate(offer, exe, UpdaterRelease.client, SelfUpdate.Start)) Application.Current.Shutdown();
+        if (RunSelfUpdate(offer, exe, UpdaterRelease.client, path => SelfUpdate.Start(path))) Application.Current.Shutdown();
     }
 }

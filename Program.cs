@@ -27,7 +27,6 @@ static class Program
                 File.AppendAllText("scan.local.txt", $"{updates.Count} Windows updates");
                 return 0;
             }
-            if (args.Length == 0 && Environment.ProcessPath is { } exe) _ = Task.Run(() => SelfUpdate.Cleanup(exe));
             return new Application().Run(new MainWindow(args.Contains("--capture") || args.Contains("--test"), args.Contains("--test")));
         }
         catch (Exception ex)

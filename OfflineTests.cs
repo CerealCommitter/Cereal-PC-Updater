@@ -271,6 +271,12 @@ public partial class MainWindow
             Check(SteamProgressState.Describe(before, completed, null, null, TimeSpan.Zero) is { Done: true, Phase: "Updated" },
                 "Steam newer or rolled-back build confirmed");
         }
+        completed.Current = "0";
+        Check(SteamConfirmation(before, completed) == null, "Missing build does not confirm an update");
+        completed.Current = "789";
+        var unknown = Steam(6)!;
+        unknown.Current = "";
+        Check(SteamConfirmation(unknown, completed) == null, "Unknown starting build needs the target");
         var rollback = Steam(6)!;
         rollback.PublisherVersion = "100";
         Check(SteamConfirmation(rollback, Steam(4)) == null, "Unchanged build does not confirm a rollback");

@@ -208,6 +208,7 @@ public partial class MainWindow
                     continue;
                 }
                 Description.Text = game.Name;
+                game.ApplySteamRecord(fresh); // Confirm against the build installed now, not at the last scan.
                 bool accepted = await queue.Queue(id, token);
                 if (accepted) sent.Add(game);
                 else results.Add($"{game.Name} • Steam declined the request");
@@ -274,8 +275,8 @@ public partial class MainWindow
         if (fresh.State == "Queued") return game.State == "Queued" ? "Still queued" : "Queued";
         // Steam may install a different build than first planned, such as a newer release or a rollback.
         // An unchanged build that misses the target is still unconfirmed.
-        if (fresh.State == "No update flagged" && fresh.Current != "" &&
-            (game.PublisherVersion == "" || fresh.Current == game.PublisherVersion || fresh.Current != game.Current))
+        if (fresh.State == "No update flagged" && GameStores.Numeric(fresh.Current) &&
+            (game.PublisherVersion == "" || fresh.Current == game.PublisherVersion || GameStores.Numeric(game.Current) && fresh.Current != game.Current))
             return $"Updated • {fresh.Installed}";
         return null;
     }
