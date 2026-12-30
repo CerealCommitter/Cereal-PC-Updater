@@ -417,8 +417,9 @@ static class Scanner
         ("Microsoft.PowerToys","https://api.github.com/repos/microsoft/PowerToys/releases/latest",j=>j.GetProperty("tag_name").GetString()),
         ("astral-sh.uv","https://api.github.com/repos/astral-sh/uv/releases/latest",j=>j.GetProperty("tag_name").GetString()),
     ];
-    // Chrome lists early rollouts beside the release most people receive. Prefer the newest version
-    // offered to at least half of users, or the widest rollout if none has reached that.
+    // Chrome lists a fully published build beside staged rollouts, and each group has its own fractions.
+    // Prefer the newest version at half or more of its group, which skips small early rollouts.
+    // Google can take days to offer that build to every PC, so a match means Review, not a failed update.
     internal static string? ChromeRelease(JsonElement json) => json.GetProperty("releases").EnumerateArray()
         .Select(x => (Version: Version.Parse(x.GetProperty("version").GetString()!),
             Share: x.TryGetProperty("fraction", out var share) ? share.GetDouble() : 0))
