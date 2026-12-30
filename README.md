@@ -59,6 +59,12 @@ Inventory and results are processed locally. Scans contact the relevant catalogs
 
 [User guide](docs/guide.md) · [Troubleshooting](docs/guide.md#troubleshooting) · [Build instructions](docs/build.md) · [Report a problem](https://github.com/CerealCommitter/Cereal-PC-Updater/issues/new/choose) (GitHub account required) · [Security](SECURITY.md) · [Third-party notices](THIRD-PARTY-NOTICES.md)
 
+## Disclaimer
+
+**Use Cereal PC Updater at your own risk.** It is provided "as is", without warranty of any kind. To the maximum extent permitted by law, CerealCommitter and contributors are not liable for any claim, damage or loss arising from the app or its use, including data loss, failed updates, system or driver problems, downtime, or issues with games and accounts.
+
+You are responsible for reviewing updates before you approve them and for backing up your data. Updates come from Microsoft, publishers and other third parties, who are responsible for their own software. The full terms are in the [MIT License](LICENSE).
+
 ## License
 
 The code is released under the [MIT License](LICENSE): you can use, modify, and share it, as long as the copyright notice stays with it. It comes with no warranty.
