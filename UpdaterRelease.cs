@@ -15,13 +15,13 @@ internal static class UpdaterRelease
     internal static string WindowTitle => $"Cereal PC Updater v{Current}";
     const string Repo = "CerealCommitter/Cereal-PC-Updater";
     internal const string Releases = "https://github.com/" + Repo + "/releases";
-    static readonly HttpClient client = new(new HttpClientHandler { AllowAutoRedirect = false })
+    internal static readonly HttpClient client = new(new HttpClientHandler { AllowAutoRedirect = false })
     {
         Timeout = TimeSpan.FromSeconds(12),
         MaxResponseContentBufferSize = 1024 * 1024
     };
 
-    internal sealed record Release(Version Version, string Tag)
+    internal sealed record Release(Version Version, string Tag, SelfUpdate.Asset? Asset = null)
     {
         internal string Url => $"{Releases}/tag/{Tag}";
         internal string Status => Version > Current ? "Update available" :
@@ -40,7 +40,24 @@ internal static class UpdaterRelease
             !Regex.IsMatch(name, @"\A[vV]?[0-9]+\.[0-9]+\.[0-9]+\z") ||
             !Version.TryParse(name.TrimStart('v', 'V'), out var version))
             throw new InvalidDataException("GitHub did not return a recognized stable version.");
-        return new(version, name);
+        return new(version, name, Download(root));
+    }
+
+    // Without a complete entry the app can only link to the release page.
+    static SelfUpdate.Asset? Download(JsonElement root)
+    {
+        if (!root.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array) return null;
+        foreach (var asset in assets.EnumerateArray())
+        {
+            string Text(string key) => asset.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString()! : "";
+            if (asset.ValueKind != JsonValueKind.Object || Text("name") != SelfUpdate.AssetName) continue;
+            return Text("state") == "uploaded" && Regex.Match(Text("digest"), @"\Asha256:([0-9a-fA-F]{64})\z") is { Success: true } digest &&
+                asset.TryGetProperty("size", out var size) && size.ValueKind == JsonValueKind.Number && size.TryGetInt64(out long bytes) &&
+                bytes is > 0 and <= SelfUpdate.MaxSize &&
+                Uri.TryCreate(Text("browser_download_url"), UriKind.Absolute, out var url) && SelfUpdate.Trusted(url)
+                ? new(url, bytes, digest.Groups[1].Value) : null;
+        }
+        return null;
     }
 
     internal static async Task<Release> Latest(CancellationToken token)
@@ -83,6 +100,8 @@ internal static class UpdaterRelease
 
 public partial class MainWindow
 {
+    UpdaterRelease.Release? sampleRelease;
+
     async void CheckUpdater(object sender, RoutedEventArgs e)
     {
         if (!UpdaterCheck.IsEnabled) return;
@@ -93,16 +112,22 @@ public partial class MainWindow
         using var cancel = new CancellationTokenSource();
         void Stop(object? _, EventArgs args) => cancel.Cancel();
         Closed += Stop;
+        UpdaterRelease.Release? offer = null;
         string heading, detail, brief, link = UpdaterRelease.Releases, button = "Open GitHub Releases";
         try
         {
-            var release = capture ? new UpdaterRelease.Release(UpdaterRelease.Current, "v" + UpdaterRelease.Current)
+            var release = capture ? sampleRelease ?? new UpdaterRelease.Release(UpdaterRelease.Current, "v" + UpdaterRelease.Current)
                                   : await UpdaterRelease.Latest(cancel.Token);
             heading = release.Status;
             brief = release.Version > UpdaterRelease.Current ? "Update available" : "Up to date";
             detail = $"Cereal PC Updater\nInstalled   v{UpdaterRelease.Current}\nLatest stable   v{release.Version}";
             if (release.Version > UpdaterRelease.Current)
-                detail += "\n\nDownload the new executable from GitHub Releases. Finish any active updates and close this app before replacing it.";
+            {
+                if (release.Asset != null && Path.GetExtension(Environment.ProcessPath) is ".exe") offer = release;
+                detail += offer != null
+                    ? $"\n\nThe new version replaces this one in {Path.GetDirectoryName(Environment.ProcessPath)} and the app restarts. Your settings are kept."
+                    : "\n\nDownload the new executable from GitHub Releases. Finish any active updates and close this app before replacing it.";
+            }
             link = release.Url;
             button = "View release on GitHub";
         }
@@ -124,13 +149,26 @@ public partial class MainWindow
         if (!IsLoaded) return;
         Note($"Cereal PC Updater • {heading}");
         // Don't cover an active update or a decision the user is already making.
-        if (installing || ComponentDispatcher.IsThreadModal)
+        if (installing || launcherWait != null || ComponentDispatcher.IsThreadModal)
         {
             UpdaterCheckLabel.Text = brief;
-            UpdaterCheck.ToolTip = detail + "\n\nCheck again after closing other dialogs and finishing updates to open the release link.";
+            UpdaterCheck.ToolTip = detail + "\n\nCheck again after closing other dialogs and finishing updates to continue.";
             AutomationProperties.SetName(UpdaterCheck, $"{heading}. Check for Cereal PC Updater updates again");
             return;
         }
-        if (Dialog(heading, PanelText(detail), button, cancelLabel: "Close")) Open(link);
+        if (offer == null)
+        {
+            if (Dialog(heading, PanelText(detail), button, cancelLabel: "Close")) Open(link);
+            return;
+        }
+        var notes = Btn("View release on GitHub", () => Open(link));
+        if (!Dialog(heading, PanelText(detail), "Download and install", alternate: notes, cancelLabel: "Not now") || capture) return;
+        var exe = Environment.ProcessPath!;
+        if (SelfUpdate.OtherCopyRunning(exe))
+        {
+            Dialog("Close the other copy first", PanelText("Another copy of Cereal PC Updater is open. Close it, then check for updates again."));
+            return;
+        }
+        if (RunSelfUpdate(offer, exe, UpdaterRelease.client, SelfUpdate.Start)) Application.Current.Shutdown();
     }
 }

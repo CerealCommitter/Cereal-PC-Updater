@@ -41,7 +41,7 @@ The full scan uses Windows PowerShell, WinGet from App Installer, Windows Update
 
 ## Updating Cereal PC Updater
 
-Select **Check for updates** next to the version in the lower-left sidebar. It compares your copy with the latest stable GitHub release. Open the release page to download a newer version, finish active work, close the app and replace the executable. **Scan for updates** at the top checks the PC itself.
+Select **Check for updates** next to the version in the lower-left sidebar. It compares your copy with the latest stable GitHub release. If there is a newer version, choose **Download and install**. The app downloads it from GitHub, verifies it, replaces itself in the same folder and restarts. Versions before v1.0.2 need one manual download: close the app and replace the executable. **Scan for updates** at the top checks the PC itself.
 
 ### Verify your download
 

@@ -170,6 +170,7 @@ public partial class MainWindow : Window
                     await SteamProgressTests(view => CaptureView("progress.local.png", view));
                     await GameControlTests();
                     AgreementTests(view => CaptureView("agreement.local.png", view));
+                    await SelfUpdateTests(view => CaptureView("self-update.local.png", view));
                     SmokeTests();
                     File.WriteAllLines("ui.local.txt", new[] { "UI smoke tests passed", liveSummary }.Concat(scanLines)
                         .Concat(log.Where(line => line.Contains("tests passed") || line.Contains("separation passed") || line.Contains("confirmed only"))));
