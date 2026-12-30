@@ -21,7 +21,7 @@ After setup, the updater checks for the runtime again and opens automatically. I
 
 ### User agreement
 
-Versions after v1.0.0 show a responsibility agreement the first time you open the app. Tick the box and choose **Agree and continue** to use it. **Exit**, Esc or closing the window quits without scanning or changing anything. Your answer is saved for your Windows account in %LOCALAPPDATA%\ComputerUpdater\agreement.json, and you are asked again only if the terms change or that file is removed. See the [disclaimer](../README.md#disclaimer).
+Versions after v1.0.0 show a responsibility agreement the first time you open the app. Tick the box and choose **Agree and continue** to use it. **Exit**, Esc or closing the window quits before the app scans or updates anything. If you installed the .NET runtime from the earlier setup prompt, it stays installed. Your answer is saved for your Windows account in %LOCALAPPDATA%\ComputerUpdater\agreement.json, and you are asked again only if the terms change or that file is removed. See the [disclaimer](../README.md#disclaimer).
 
 ### Checking the updater itself
 

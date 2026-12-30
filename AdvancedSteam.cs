@@ -18,8 +18,15 @@ internal sealed record SteamOptions(bool Enabled = false, int? DailyHour = null,
     {
         Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
         string temp = FilePath + "." + Guid.NewGuid().ToString("N");
-        File.WriteAllText(temp, JsonSerializer.Serialize(this));
-        File.Move(temp, FilePath, true);
+        try
+        {
+            File.WriteAllText(temp, JsonSerializer.Serialize(this));
+            File.Move(temp, FilePath, true);
+        }
+        finally
+        {
+            try { File.Delete(temp); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
     }
 }
 

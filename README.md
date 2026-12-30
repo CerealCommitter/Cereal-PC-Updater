@@ -23,7 +23,7 @@
 
 1. Download **CerealPCUpdater.exe** from [GitHub Releases](https://github.com/CerealCommitter/Cereal-PC-Updater/releases/latest). It is a portable, unsigned Windows x64 application, so Windows may warn about it or block it. [Verify the checksum](#verify-your-download) before opening it, then see [Windows blocks the download](docs/guide.md#windows-blocks-the-download).
 2. Open the file as a normal user. If the x64 **.NET 11 Desktop Runtime** is missing, the app asks before downloading Microsoft’s installer. You can cancel or [install the runtime manually](https://dotnet.microsoft.com/en-us/download/dotnet/11.0).
-3. Let the first scan finish. Double-click a row to see its source and installed version. The scan does not install updates.
+3. Versions after v1.0.0 ask you to accept the [disclaimer](#disclaimer) before the first scan. Let the scan finish. Double-click a row to see its source and installed version. The scan does not install updates.
 4. Save your work. Choose **Update** for one item, **Update selected** for checked rows or **Update all on PC** for all automatic offers, including those hidden by search. Review the list before confirming.
 
 **One Windows approval can authorize every item marked Administrator in a batch.** Individual installers may still ask for input. PC update results stay open after verification so you can review failures, retry eligible items and close the window yourself.
@@ -63,7 +63,7 @@ Inventory and results are processed locally. Scans contact the relevant catalogs
 
 **Use Cereal PC Updater at your own risk. You are solely responsible for anything it does or changes on your PC, including software, operating system or hardware corruption or damage.** It is provided "as is", without warranty of any kind. To the maximum extent permitted by law, CerealCommitter and contributors are not liable for any claim, damage or loss arising from the app or its use, including data loss, failed updates, system or driver problems, downtime, or issues with games and accounts.
 
-Versions after v1.0.0 ask you to agree to this on first launch, before anything is scanned or updated.
+Versions after v1.0.0 ask you to agree to this on first launch, before the app scans or updates anything. If the .NET runtime is missing, its setup prompt comes first and includes a short version of the same notice.
 
 You are responsible for reviewing updates before you approve them and for backing up your data. Updates come from Microsoft, publishers and other third parties, who are responsible for their own software. The full terms are in the [MIT License](LICENSE).
 

@@ -323,7 +323,8 @@ int setupRuntime(const wstring& self, bool allowInstall)
     const wchar_t* heading = L"Install .NET to open Cereal PC Updater?";
     wstring details = wstring(runtime) + L" is missing.\n\nDownload about 60 MiB from Microsoft and install it for all users? "
         L"Windows may ask for administrator approval. The runtime stays installed for other apps.\n\n"
-        L"Cereal PC Updater will open after setup. It won’t restart Windows.";
+        L"Cereal PC Updater will open after setup. It won’t restart Windows.\n\n"
+        L"By continuing, you accept that you are solely responsible for changes this app makes to your PC, including this setup.";
     if (!allowInstall)
     {
         heading = L"Windows still can’t find the desktop runtime";

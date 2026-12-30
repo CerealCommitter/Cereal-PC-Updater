@@ -22,8 +22,15 @@ internal sealed record UserAgreement(int Version, DateTime AcceptedUtc)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         string temp = path + "." + Guid.NewGuid().ToString("N");
-        File.WriteAllText(temp, JsonSerializer.Serialize(new UserAgreement(Current, DateTime.UtcNow)));
-        File.Move(temp, path, true);
+        try
+        {
+            File.WriteAllText(temp, JsonSerializer.Serialize(new UserAgreement(Current, DateTime.UtcNow)));
+            File.Move(temp, path, true);
+        }
+        finally
+        {
+            try { File.Delete(temp); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
     }
 }
 
@@ -35,6 +42,11 @@ public partial class MainWindow
     bool ConfirmAgreement(string path)
     {
         if (UserAgreement.Accepted(path)) return true;
+        // Nothing is running yet, so replace the default scanning text behind the prompt.
+        Stamp.Text = "Waiting for your agreement";
+        Status("Welcome to Cereal PC Updater", "Nothing is scanned until you agree.", "Waiting…", true);
+        Progress.Visibility = Visibility.Collapsed;
+        Empty.Text = "";
         var panel = new StackPanel();
         panel.Children.Add(PanelText("This app can install and change software, Windows updates, drivers and firmware. Updates can fail or cause problems, so back up your data first."));
         panel.Children.Add(PanelText("By using this app, you accept that you are solely responsible for anything it does or changes on your PC. This includes data loss and software, operating system or hardware corruption or damage."));
@@ -45,18 +57,20 @@ public partial class MainWindow
             {
                 Text = "I have read this and agree that I am solely responsible for my use of this app and its results.",
                 TextWrapping = TextWrapping.Wrap,
-                FontWeight = FontWeights.SemiBold
+                FontWeight = FontWeights.SemiBold,
+                Foreground = ColorOf("#19233B")
             },
-            Margin = new Thickness(0, 4, 8, 4)
+            Margin = new Thickness(0, 10, 8, 4),
+            TabIndex = 0
         };
-        panel.Children.Add(agree);
+        agree.Loaded += (_, _) => agree.Focus();
         bool accepted = Dialog(AgreementTitle, panel, "Agree and continue", configure: button =>
         {
             button.IsEnabled = false;
             // Checked also fires for assistive technology, which toggles without a click.
             agree.Checked += (_, _) => button.IsEnabled = true;
             agree.Unchecked += (_, _) => button.IsEnabled = false;
-        }, alternate: Btn("View license", () => Open("https://github.com/CerealCommitter/Cereal-PC-Updater/blob/main/LICENSE")), cancelLabel: "Exit");
+        }, alternate: Btn("View license", () => Open("https://github.com/CerealCommitter/Cereal-PC-Updater/blob/main/LICENSE")), cancelLabel: "Exit", consent: agree);
         if (!accepted || agree.IsChecked != true) return false;
         try { UserAgreement.Save(path); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Note("Couldn’t save your agreement. You’ll be asked again next time. • " + ex.Message); }

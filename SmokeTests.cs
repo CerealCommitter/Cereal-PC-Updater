@@ -63,6 +63,33 @@ public partial class MainWindow
                 System.IO.File.WriteAllText(path, stale);
                 if (Ask(false)) throw new Exception("Outdated agreement was accepted");
             }
+            System.IO.File.SetAttributes(path, System.IO.FileAttributes.ReadOnly);
+            try
+            {
+                if (!Ask(true) || UserAgreement.Accepted(path) || dir.GetFiles("*", System.IO.SearchOption.AllDirectories).Length != 1)
+                    throw new Exception("Failed agreement save was not handled");
+            }
+            finally { System.IO.File.SetAttributes(path, System.IO.FileAttributes.Normal); }
+            // On a short screen the text scrolls and the choice stays in view.
+            double height = Height, min = MinHeight;
+            MinHeight = 0; Height = 380; UpdateLayout();
+            try
+            {
+                bool visible = false;
+                var pending = Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+                {
+                    var win = OwnedWindows.Cast<Window>().Single(x => x.Title == AgreementTitle);
+                    var root = (FrameworkElement)win.Content;
+                    var box = Find<CheckBox>(win).Single();
+                    double bottom = box.TransformToAncestor(root).Transform(new Point(0, box.ActualHeight)).Y;
+                    visible = win.ActualHeight <= 351 && bottom < root.ActualHeight && Find<ScrollViewer>(win).Any(x => x.ScrollableHeight > 0);
+                    win.Close();
+                }));
+                ConfirmAgreement(path);
+                if (!visible) throw new Exception("Agreement choice is cut off on a short screen");
+            }
+            finally { Height = height; MinHeight = min; UpdateLayout(); }
+            ShowSummary();
             Note("First launch agreement tests passed");
         }
         finally { dir.Delete(true); }

@@ -823,7 +823,7 @@ public partial class MainWindow : Window
         }
     }
     static TextBlock PanelText(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap, LineHeight = 22, Margin = new Thickness(0, 0, 8, 12), Foreground = ColorOf("#495976") };
-    bool Dialog(string title, UIElement body, string? confirm = null, UIElement? warning = null, Action<Button>? configure = null, Window? owner = null, Button? alternate = null, string cancelLabel = "Cancel")
+    bool Dialog(string title, UIElement body, string? confirm = null, UIElement? warning = null, Action<Button>? configure = null, Window? owner = null, Button? alternate = null, string cancelLabel = "Cancel", UIElement? consent = null)
     {
         var win = new Window
         {
@@ -856,6 +856,8 @@ public partial class MainWindow : Window
             footer.Children.Add(b);
         }
         DockPanel.SetDock(footer, Dock.Bottom); dock.Children.Add(footer);
+        // Stays visible above the buttons when the text has to scroll.
+        if (consent != null) { DockPanel.SetDock(consent, Dock.Bottom); dock.Children.Add(consent); }
         foreach (Button button in footer.Children)
         {
             button.Margin = new Thickness(button == cancel ? 0 : 10, 6, 0, 0);
