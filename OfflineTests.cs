@@ -92,6 +92,23 @@ public partial class MainWindow
         check(mismatch.client.State == "Check Epic" && mismatch.game.State == "Check Epic", "EGLv2 identity and version");
         var stale = Scan(self + "\n" + current, now.AddDays(2));
         check(stale.client.State == "Stale check" && stale.game.State == "Stale check", "EGLv2 expiry");
+        // Epic can stay open for days without logging its own version again.
+        string Completed(DateTime at, string result = "completed", int count = 1) => at.ToUniversalTime().AddMinutes(-5).ToString("O") +
+            $" EVENT event UpdateCheck.Completed category=UpdateCheck.Completed game_count={count} result=\"{result}\"";
+        var later = now.AddDays(5);
+        var open = Scan(self + "\n" + Completed(later), later);
+        check(open.client.State == "Checked" && open.client.LastCheck > later.AddHours(-1), "EGLv2 long session");
+        var offered = Scan(self.Replace("available_version=\"0.139.0", "available_version=\"0.140.0") + "\n" + Completed(later), later);
+        check(offered.client is { LauncherUpdate: true, State: "Pending" }, "EGLv2 long session update");
+        check(Scan(self + "\n" + Completed(later, "failed"), later).client.State == "Stale check" &&
+            Scan(self + "\n" + Completed(later, count: 0), later).client.State == "Stale check" &&
+            Scan(self + "\n" + self.Replace("forced", "disabled") + "\n" + Completed(later), later).client.State == "Stale check" &&
+            Scan(Completed(later), later).client.State == "Check Epic", "EGLv2 session without a current decision");
+        File.WriteAllText(Path.Combine(cache.FullName, "catalog-cache.json"),
+            """{"items":{"sku":{"item":{"title":"Fixture game","categories":[{"path":"applications"},{"path":"games"}]}},"addon":{"item":{"title":"Plugin","categories":[{"path":"addons"}]}}}}""");
+        File.WriteAllText(index, "{\"version\":1,\"entries\":3}\n" + entry + "\n" + entry.Replace("sku", "engine").Replace("product", "UE_5.8").Replace("shop", "ue") + "\n" +
+            entry.Replace("sku", "addon").Replace("product", "Plugin"));
+        check(GameStores.EpicV2Rows(root).Single().Name == "Fixture game", "EGLv2 lists only games");
         File.WriteAllText(index, "{\"version\":1,\"entries\":2}\n" + entry.Replace("true", "false") + "\n{");
         var partial = GameStores.EpicV2Rows(root);
         check(partial.Any(x => x.State == "Incomplete") && partial.Any(x => x.Group == "Warning"), "EGLv2 partial library");
