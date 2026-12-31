@@ -42,7 +42,8 @@ public partial class MainWindow
         foreach (var scope in new[] { "", "user" })
         {
             photo.InstallScope = scope;
-            Check(await InstallerCompatibility.Reason(photo, (_, _) => Supported(null)) != null &&
+            var reason = await InstallerCompatibility.Reason(photo, (_, _) => Supported(null));
+            Check(reason != null && reason.Contains(scope == "user" ? "installed for your account" : "couldn’t confirm") &&
                 !NeedsInstallerCheck([photo]) && !EligibleUserUpdate(photo), "Do not queue an unsupported PhotoCraft scope");
             try { Scanner.UpgradeCommand(photo); throw new Exception("Unconfirmed scope authorized an all-users change"); }
             catch (BatchSkippedException) { }
@@ -66,6 +67,11 @@ public partial class MainWindow
         catch (InvalidOperationException) { }
         Check(!Scanner.WslResult(0, "") && Scanner.WslResult(3010, "") &&
             Scanner.WslResult(unchecked((int)0x80070BC2), ""), "Recognize native WSL restart requests");
+        foreach (var code in new[] { 1641, unchecked((int)0x80070669) })
+        {
+            try { Scanner.WslResult(code, ""); throw new Exception("Missed WSL restart in progress"); }
+            catch (RestartInitiatedException) { }
+        }
         foreach (var code in new[] { 1223, 1602, unchecked((int)0x800704C7), unchecked((int)0x80070642) })
         {
             try { Scanner.WslResult(code, ""); throw new Exception("Missed WSL cancellation"); }
@@ -116,14 +122,16 @@ public partial class MainWindow
             await RunUpdates([pending], (_, _) => Task.FromResult(false), () => Task.FromResult("WSL version: 2.7.11.0"), nativeWsl: true);
             Check(pending.AwaitingCheck && pending.Latest == "3.0.5" && !Scanner.CanUpdateWsl(pending) &&
                 !pending.Ready && !lastResults!.Retry.IsVisible, "Do not count unchanged WSL as verified");
-            foreach (var error in new Exception[] { new InvalidOperationException("0x8A150014 No installed package found"),
-                new BatchInstallException("0x8A150010 No applicable installer found", "Incompatible installation") })
+            foreach (var code in new[] { "0x8A150010", "0x8A150014", "0x8A150113", "0x8A150114" })
+            foreach (var scope in new[] { "", "user", "machine" })
             {
-                var rejected = Offer("Docker.DockerDesktop", "Docker Desktop", "4.85.0", "4.103.0", "user");
+                var rejected = Offer("Fixture.App", "App", "1.0", "2.0", scope);
+                Exception error = scope == "machine" ? new BatchInstallException(code, "Rejected") : new InvalidOperationException(code);
                 items = [rejected];
                 await RunUpdates([rejected], (_, _) => Task.FromException<bool>(error), () => Task.FromResult(""));
-                Check(!rejected.Ready && !rejected.Chosen && rejected.NeedsReview && rejected.Latest == "4.103.0" &&
-                    !lastResults!.Retry.IsVisible, "Remove rejected direct and helper installs from Automatic and Retry");
+                bool retry = scope != "" && code is "0x8A150010" or "0x8A150014";
+                Check(rejected.Ready == retry && rejected.NeedsReview != retry && rejected.Latest == "2.0" &&
+                    lastResults!.Retry.IsVisible == retry, $"Unexpected retry for {scope} {code}");
             }
         }
         finally

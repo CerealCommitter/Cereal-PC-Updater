@@ -263,7 +263,7 @@ static class Scanner
         if (InstallerCompatibility.PhotoCraft(e))
         {
             if (e.InstallScope != "machine")
-                throw new BatchSkippedException("Couldn’t confirm an all-users PhotoCraft installation. Scan again before updating.");
+                throw new BatchSkippedException(InstallerCompatibility.PhotoCraftScopeAdvice(e));
             // This dual-purpose MSI defaults to the current user. --scope
             // filters WinGet's matches but doesn't set the MSI property.
             info.ArgumentList.Add("--installer-type");
@@ -333,6 +333,7 @@ static class Scanner
     {
         0 => false,
         3010 or 0x80070BC2 => true,
+        1641 or 0x80070669 => throw new RestartInitiatedException(),
         1223 or 0x800704C7 or 1602 or 0x80070642 => throw new BatchSkippedException("WSL update canceled.", voluntary: true),
         _ => throw new InvalidOperationException($"wsl --update exited with code 0x{code:X8}. {detail}")
     };

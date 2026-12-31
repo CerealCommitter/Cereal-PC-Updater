@@ -651,7 +651,7 @@ public partial class MainWindow : Window
                 if (skip.IsCancellationRequested || !IsLoaded) return;
                 if (photoOnly && batch[0].InstallScope != "machine")
                 {
-                    Dialog("Check PhotoCraft installation", PanelText("WinGet couldn’t confirm an all-users installation. Scan again or use PhotoCraft’s installer with its existing installation scope."));
+                    Dialog("Check PhotoCraft installation", PanelText(InstallerCompatibility.PhotoCraftScopeAdvice(batch[0])));
                     return;
                 }
             }
@@ -747,7 +747,8 @@ public partial class MainWindow : Window
         string caution = "Save your work first. Installers may close apps, require a restart or need a new license." +
             (lastResults == null ? "" : "\nStarting this update will replace the previous results window. Its summary stays in Activity.");
         static string DescriptionOf(Entry x) => $"{x.Name}{(x.Optional ? "   •   Optional" : "")}   •   {x.Installed} → {x.VersionText(x.Target)}\n{(x.Package != "" ? x.Package : x.Source.Split('\n')[0])}" +
-            (InstallerCompatibility.PhotoCraft(x) && x.InstallScope == "machine" ? "\nKeep PhotoCraft installed for everyone on this PC." : "") +
+            (InstallerCompatibility.PhotoCraft(x) ? "\n" + (x.InstallScope == "machine" ?
+                "Keep PhotoCraft installed for everyone on this PC." : InstallerCompatibility.PhotoCraftScopeAdvice(x)) : "") +
             (RunningApplications.NoLocation(x) ? "\n" + RunningApplications.Unchecked : "");
         if (batch.Count == 1)
             return Dialog("Confirm updates", PanelText(caution + "\n\n" + DescriptionOf(batch[0]) +
@@ -871,7 +872,7 @@ public partial class MainWindow : Window
                 var entry = queue[i];
                 bool retry = i >= batch.Count;
                 view.Start(entry, retry, deferred.Count);
-                bool dispatched = false;
+                bool dispatched = false, scopedWinGet = false;
                 try
                 {
                     if (entry.Package != "" && (session?.Available(entry) ?? true))
@@ -937,6 +938,7 @@ public partial class MainWindow : Window
                             break;
                         }
                     }
+                    scopedWinGet = !nativeWsl && entry.UpdateId == "" && entry.InstallScope is "machine" or "user";
                     dispatched = true;
                     // A Windows search from before this installation is out of date, even if verification never runs.
                     // So is a restart check that is still running.
@@ -991,8 +993,13 @@ public partial class MainWindow : Window
                     var explanation = nativeWsl && dispatched ? "WSL’s update command failed. Run wsl --version in Windows Terminal to check the installed release. See Activity for details." :
                         ex is BatchInstallException helper ? helper.Explanation :
                         await Task.Run(() => UpdateErrors.Explain(entry, ex.Message));
+                    // Single-app confirmation normally drops --scope. PhotoCraft
+                    // always needs machine scope, even when updated on its own.
+                    bool retrySingle = scopedWinGet && !InstallerCompatibility.PhotoCraft(entry) && UpdateErrors.NoMatch(ex.Message);
+                    if (retrySingle)
+                        explanation = "WinGet found no match with the batch installation settings. Try updating this app individually so WinGet can detect the installation.";
                     bool incompatible = !nativeWsl && dispatched && entry.Package != "" && entry.UpdateId == "" &&
-                        UpdateErrors.NeedsManualReview(ex.Message);
+                        !retrySingle && UpdateErrors.NeedsManualReview(ex.Message);
                     if (!nativeWsl && entry.Package == "Microsoft.WSL" && !explanation.Contains("Update with WSL"))
                         explanation += " " + InstallerCompatibility.Advice(entry.Package);
                     if (incompatible) InstallerCompatibility.Manual(entry, explanation);

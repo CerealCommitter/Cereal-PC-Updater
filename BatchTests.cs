@@ -506,6 +506,31 @@ public partial class MainWindow
         var original = items;
         try
         {
+            // Exercise the helper queue without elevation. Inject the two
+            // rejections after the helper has consumed each simulated job.
+            var noScope = App("Unspecified");
+            var after = App("Editor");
+            noScope.InstallScope = after.InstallScope = "machine";
+            items = [photo, noScope, after];
+            using (var probe = new BatchSession(items, probe: true))
+            {
+                await RunUpdates(items, async (item, status) =>
+                {
+                    await probe.Install(item, status);
+                    if (item != after) throw new BatchInstallException("0x8A150010", "No applicable installer");
+                    return false;
+                }, () => Task.FromResult(catalog), probe);
+            }
+            var summaryView = lastResults!;
+            Check(photo.NeedsReview && !photo.Ready && !photo.Chosen && photo.Latest == "0.25.0" &&
+                noScope.Ready && after.Current == "2.0" && !after.AwaitingCheck && Equals(summaryView.Retry.Content, "Retry failed (1)"),
+                "Keep PhotoCraft scoped, allow an individual retry, and complete later administrator jobs");
+            CancelConfirmation(false);
+            summaryView.Retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(confirmation.Contains("Unspecified") && !confirmation.Contains("PhotoCraft") &&
+                !Scanner.UpgradeCommand(noScope).ArgumentList.Contains("--scope") && summaryView.Window.IsVisible,
+                "Single retry must ask for confirmation without the batch scope filter");
+            summaryView.Window.Close();
             var verification = new TaskCompletionSource<string>();
             var backgroundTask = RunUpdates([App("Editor"), App("Player")], (_, _) => Task.FromResult(false), () => verification.Task);
             var results = installView!.Window;

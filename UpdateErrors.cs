@@ -6,8 +6,12 @@ namespace ComputerUpdater;
 
 internal static class UpdateErrors
 {
+    // WinGet's scope filter can hide an otherwise applicable package or installer.
+    internal static bool NoMatch(string output) =>
+        Regex.IsMatch(output, @"^0x8A1500(?:10|14)\b", RegexOptions.IgnoreCase);
+
     internal static bool NeedsManualReview(string output) =>
-        Regex.IsMatch(output, @"^0x8A150(?:010|014|113|114)\b", RegexOptions.IgnoreCase);
+        NoMatch(output) || Regex.IsMatch(output, @"^0x8A15011[34]\b", RegexOptions.IgnoreCase);
 
     // Only read the exact package/version log named by WinGet, under its local diagnostics folder.
     // Never follow an arbitrary installer-provided path or include log contents in the UI.
@@ -79,7 +83,11 @@ internal static class UpdateErrors
             return "WinGet couldn’t match the installed package. Scan again to verify the version. " + InstallerCompatibility.Advice(item.Package);
         if (code is "0X8A15002B" or "0X8A15010D" or "0X8A15010E" || Has("no longer applicable"))
             return "This update may already be installed. Scan again to check the current version.";
-        if (code is "0X8A150010" or "0X8A150113" or "0X8A150114")
+        if (code == "0X8A150113")
+            return "This package doesn’t support your system. " + InstallerCompatibility.Advice(item.Package);
+        if (code == "0X8A150114")
+            return "This installer can’t upgrade an existing installation. " + InstallerCompatibility.Advice(item.Package);
+        if (code == "0X8A150010")
             return "WinGet couldn’t find a compatible installer for this installation. " + InstallerCompatibility.Advice(item.Package);
         if (exit == "1603")
             return "Windows Installer reported error 1603. Check the installer log in Activity for the reason.";

@@ -7,6 +7,9 @@ namespace ComputerUpdater;
 internal static class InstallerCompatibility
 {
     internal static bool PhotoCraft(Entry item) => item.Package == "ArtCraft.PhotoCraft" && item.Target == "0.25.0";
+    internal static string PhotoCraftScopeAdvice(Entry item) => item.InstallScope == "user"
+        ? "PhotoCraft is installed for your account. WinGet doesn’t offer a per-user installer for 0.25.0. Check the publisher’s instructions to keep your current installation."
+        : "WinGet couldn’t confirm an all-users PhotoCraft installation. Scan again or use the publisher’s installer with the existing installation scope.";
     internal static bool NeedsCheck(Entry item) => item.Ready && item.UpdateId == "" &&
         (PhotoCraft(item) || item.Package is "ArtCraft.CraftLauncher" or "Docker.DockerDesktop" or "Microsoft.PowerShell");
 
@@ -88,7 +91,7 @@ internal static class InstallerCompatibility
     {
         string scope = item.InstallScope;
         if (PhotoCraft(item))
-            return scope == "machine" ? null : "WinGet couldn’t confirm an all-users PhotoCraft installation. Use the publisher’s installer with the existing installation scope.";
+            return scope == "machine" ? null : PhotoCraftScopeAdvice(item);
         if (scope is not ("machine" or "user")) return null;
         if (item.Package == "Microsoft.PowerShell")
         {
