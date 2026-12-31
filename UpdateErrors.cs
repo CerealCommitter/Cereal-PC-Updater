@@ -7,7 +7,7 @@ namespace ComputerUpdater;
 internal static class UpdateErrors
 {
     internal static bool NeedsManualReview(string output) =>
-        Regex.IsMatch(output, @"^0x8A1500(10|14)\b", RegexOptions.IgnoreCase);
+        Regex.IsMatch(output, @"^0x8A150(?:010|014|113|114)\b", RegexOptions.IgnoreCase);
 
     // Only read the exact package/version log named by WinGet, under its local diagnostics folder.
     // Never follow an arbitrary installer-provided path or include log contents in the UI.

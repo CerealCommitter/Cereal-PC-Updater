@@ -27,16 +27,23 @@ public partial class MainWindow
                 await InstallerCompatibility.Reason(app, (_, _) => Supported(null)) == null, "Require positive mismatch evidence for " + app.Name);
             var target = app.Target;
             InstallerCompatibility.Manual(app, reason!);
+            var source = app.Source;
+            InstallerCompatibility.Manual(app, reason!);
+            Check(app.Source == source, "Repeated findings must not duplicate guidance");
             Check(!app.Chosen && !app.Ready && app.NeedsReview && app.Latest == target && app.Source.Contains(reason!),
                 "Show incompatible releases under Manual with version and reason");
         }
         var photo = Offer("ArtCraft.PhotoCraft", "PhotoCraft", "0.23.1", "0.25.0", "machine");
+        Check(await InstallerCompatibility.Reason(photo, (_, _) => Supported(null)) == null &&
+            NeedsInstallerCheck([photo]), "Only a confirmed machine copy can keep the all-users scope");
         var args = Scanner.UpgradeCommand(photo).ArgumentList;
         Check(args.TakeLast(6).SequenceEqual(["--scope", "machine", "--installer-type", "wix", "--custom", "ALLUSERS=1"]),
             "Preserve PhotoCraft's verified all-users installation");
         foreach (var scope in new[] { "", "user" })
         {
             photo.InstallScope = scope;
+            Check(await InstallerCompatibility.Reason(photo, (_, _) => Supported(null)) != null &&
+                !NeedsInstallerCheck([photo]) && !EligibleUserUpdate(photo), "Do not queue an unsupported PhotoCraft scope");
             try { Scanner.UpgradeCommand(photo); throw new Exception("Unconfirmed scope authorized an all-users change"); }
             catch (BatchSkippedException) { }
         }
@@ -48,6 +55,7 @@ public partial class MainWindow
         Check(!UpdateErrors.Describe(shell, "0x8A150014 No installed package found", "").Contains("already be installed") &&
             UpdateErrors.NeedsManualReview("0x8A150010 No applicable installer found") &&
             UpdateErrors.NeedsManualReview("0x8A150014 No installed package found") &&
+            UpdateErrors.NeedsManualReview("0x8A150113") && UpdateErrors.NeedsManualReview("0x8A150114") &&
             !UpdateErrors.NeedsManualReview(msi), "Differentiate incompatible offers from installer failures");
         var linux = Offer("Microsoft.WSL", "Windows Subsystem for Linux", "2.7.11.0", "3.0.5", "user");
         var native = Scanner.WslCommand(linux);
@@ -56,6 +64,76 @@ public partial class MainWindow
             Scanner.UpgradeCommand(linux).ArgumentList.First() == "upgrade", "Keep the native WSL command separate from WinGet");
         try { Scanner.WslCommand(photo); throw new Exception("WSL fallback accepted a different package"); }
         catch (InvalidOperationException) { }
+        Check(!Scanner.WslResult(0, "") && Scanner.WslResult(3010, "") &&
+            Scanner.WslResult(unchecked((int)0x80070BC2), ""), "Recognize native WSL restart requests");
+        foreach (var code in new[] { 1223, 1602, unchecked((int)0x800704C7), unchecked((int)0x80070642) })
+        {
+            try { Scanner.WslResult(code, ""); throw new Exception("Missed WSL cancellation"); }
+            catch (BatchSkippedException ex) when (ex.Voluntary) { }
+        }
+        try { Scanner.WslResult(1, "test error"); throw new Exception("WSL failure lost its diagnostic"); }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("test error")) { }
+        Check(!Scanner.VerifyWsl(linux, "WSL version: 2.7.11.0\nKernel version: 6.6.7") &&
+            !Scanner.VerifyWsl(linux, "Kernel version: 6.6.7") &&
+            Scanner.VerifyWsl(linux.Copy(), "W\0S\0L\0 version: 3.0.5.0"), "Only verify the WSL release itself");
+        var original = items;
+        var previousSuccess = lastSuccess;
+        try
+        {
+            foreach (var manual in new[] { true, false })
+            {
+                var wsl = linux.Copy();
+                if (manual) InstallerCompatibility.Manual(wsl, "Use WSL");
+                items = [wsl];
+                bool sent = false;
+                Task<bool> Update(Entry _, InstallProgress progress) { sent = true; return Task.FromResult(false); }
+                Task<string> Report() => Task.FromResult("WSL version: 3.0.6.0\r\nKernel version: 6.6.7");
+                void CheckOffer() => Check(wsl.Ready != manual && wsl.NeedsReview == manual &&
+                    wsl.Latest == "3.0.5" && Scanner.CanUpdateWsl(wsl) && !lastResults!.Retry.IsVisible,
+                    "Preserve the original offer and never retry native WSL via WinGet");
+                await RunUpdates([wsl], Update, Report, prepare: (_, _) => Task.FromResult(AppDecision.Cancel), nativeWsl: true);
+                CheckOffer();
+                await RunUpdates([wsl], Update, Report, prepare: (_, _) =>
+                {
+                    tracking!.Cancel();
+                    return Task.FromResult(AppDecision.Proceed);
+                }, nativeWsl: true);
+                Check(!sent, "Canceled before dispatch");
+                CheckOffer();
+                foreach (var error in new Exception[] { new BatchSkippedException("Canceled", voluntary: true),
+                    new InvalidOperationException("0x8A150010 test") })
+                {
+                    await RunUpdates([wsl], (_, _) => Task.FromException<bool>(error), Report, nativeWsl: true);
+                    CheckOffer();
+                }
+                await RunUpdates([wsl], Update, Report, nativeWsl: true);
+                Check(sent && wsl.Current == "3.0.6.0" && !wsl.Ready && !wsl.NeedsReview &&
+                    wsl.ManualVersion == "" && lastResults!.Window.Title == "Updates complete", "Verify newer native WSL releases");
+            }
+            var pending = linux.Copy();
+            InstallerCompatibility.Manual(pending, "Use WSL");
+            items = [pending];
+            await RunUpdates([pending], (_, _) => Task.FromResult(false), () => Task.FromResult("WSL version: 2.7.11.0"), nativeWsl: true);
+            Check(pending.AwaitingCheck && pending.Latest == "3.0.5" && !Scanner.CanUpdateWsl(pending) &&
+                !pending.Ready && !lastResults!.Retry.IsVisible, "Do not count unchanged WSL as verified");
+            foreach (var error in new Exception[] { new InvalidOperationException("0x8A150014 No installed package found"),
+                new BatchInstallException("0x8A150010 No applicable installer found", "Incompatible installation") })
+            {
+                var rejected = Offer("Docker.DockerDesktop", "Docker Desktop", "4.85.0", "4.103.0", "user");
+                items = [rejected];
+                await RunUpdates([rejected], (_, _) => Task.FromException<bool>(error), () => Task.FromResult(""));
+                Check(!rejected.Ready && !rejected.Chosen && rejected.NeedsReview && rejected.Latest == "4.103.0" &&
+                    !lastResults!.Retry.IsVisible, "Remove rejected direct and helper installs from Automatic and Retry");
+            }
+        }
+        finally
+        {
+            lastResults?.Window.Close();
+            lastResults = null;
+            lastSuccess = previousSuccess;
+            items = original;
+            ShowSummary();
+        }
         Note("Installer compatibility, PhotoCraft scope and WSL command tests passed");
     }
 }

@@ -34,9 +34,11 @@ public partial class MainWindow
         UpdateProgressRow? attention;
         internal string Position => $"{index} of {total}";
 
-        internal InstallProgressView(MainWindow owner, List<Entry> batch)
+        readonly bool nativeWsl;
+        internal InstallProgressView(MainWindow owner, List<Entry> batch, bool nativeWsl = false)
         {
             this.owner = owner;
+            this.nativeWsl = nativeWsl;
             Window = new Window
             {
                 Owner = owner,
@@ -77,7 +79,8 @@ public partial class MainWindow
                 footer.Children.Add(button);
             }
             var body = new StackPanel();
-            versions = batch.ToDictionary(x => x, x => x.Current.Length == 0 ? x.Latest : $"{x.Installed} → {x.Latest}");
+            versions = batch.ToDictionary(x => x, x => nativeWsl ? $"{x.Installed} → latest WSL release" :
+                x.Current.Length == 0 ? x.Latest : $"{x.Installed} → {x.Latest}");
             rows = batch.ToDictionary(x => x, x => new UpdateProgressRow(body, x.Name));
             foreach (var entry in batch) rows[entry].Display("Queued", versions[entry]);
             scroll = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
@@ -229,7 +232,9 @@ public partial class MainWindow
         internal void Problem(Entry entry, string phase, string detail, bool retryable = false, bool voluntary = false)
         {
             outcomes[entry] = phase;
-            if (retryable) this.retryable[BatchSession.Job.From(entry)] = phase;
+            // RetryUpdates re-enters the WinGet confirmation flow. A native
+            // WSL update must always be confirmed separately in item details.
+            if (retryable && !nativeWsl) this.retryable[BatchSession.Job.From(entry)] = phase;
             reveal.Visibility = Visibility.Collapsed;
             if (voluntary) voluntarySkip = true;
             else attention ??= rows[entry];
@@ -248,7 +253,7 @@ public partial class MainWindow
         internal void Verified(Entry entry)
         {
             outcomes[entry] = "Verified";
-            rows[entry].Display("Updated", versions[entry], 1, done: true);
+            rows[entry].Display("Updated", nativeWsl ? $"Verified WSL {entry.Current}" : versions[entry], 1, done: true);
         }
 
         internal void Finish(bool restart, bool uncertainInstaller = false)

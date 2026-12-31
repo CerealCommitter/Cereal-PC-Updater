@@ -12,11 +12,11 @@ internal static class InstallerCompatibility
 
     internal static void Manual(Entry item, string reason)
     {
-        item.ManualVersion = item.Target;
+        if (item.Target != "") item.ManualVersion = item.Target;
         item.Target = "";
         item.Chosen = false;
         item.State = "Review";
-        item.Source += "\n" + reason;
+        if (!item.Source.Split('\n').Contains(reason)) item.Source += "\n" + reason;
     }
 
     internal static string Advice(string id) => id switch
@@ -31,20 +31,28 @@ internal static class InstallerCompatibility
     internal static string? Instructions(string id) => id switch
     {
         "Docker.DockerDesktop" => "https://docs.docker.com/desktop/setup/install/windows-install/#installation-modes",
-        "ArtCraft.CraftLauncher" => "https://getartcraft.com/faq",
+        "ArtCraft.CraftLauncher" or "ArtCraft.PhotoCraft" => "https://getartcraft.com/faq",
         "Microsoft.PowerShell" => "https://learn.microsoft.com/powershell/scripting/install/install-powershell-on-windows",
         "Microsoft.WSL" => "https://learn.microsoft.com/windows/wsl/basic-commands#update-wsl",
         _ => null
     };
 
-    internal static async Task<List<string>> Check(List<Entry> inventory)
+    internal sealed record Finding(Entry? Item, string Message);
+
+    static string Failure(Exception ex) => ex is TimeoutException or OperationCanceledException
+        ? "WinGet timed out." : ex.Message;
+
+    internal static async Task<List<Finding>> Check(List<Entry> inventory)
     {
-        var apps = inventory.Where(NeedsCheck).ToList();
+        // Publisher feeds can update the same rows in parallel (including
+        // PowerShell). Probe copies, then merge findings after all feeds finish.
+        var originals = inventory.Where(NeedsCheck).ToList();
+        var apps = originals.Select(item => item.Copy()).ToList();
         if (apps.Count == 0) return [];
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         try { await Scanner.CheckScopes(apps, timeout.Token); }
-        catch (Exception) { return ["WinGet couldn’t check installed app scopes."]; }
-        var problems = await Task.WhenAll(apps.Select(async item =>
+        catch (Exception ex) { return [new(null, $"WinGet couldn’t check installed app scopes. {Failure(ex)}")]; }
+        var findings = await Task.WhenAll(apps.Select(async (item, index) =>
         {
             try
             {
@@ -56,12 +64,11 @@ internal static class InstallerCompatibility
                     return ParseShow(await Scanner.Run(Scanner.Winget, 10, timeout.Token, args));
                 }
                 var reason = await Reason(item, Available);
-                if (reason != null) Manual(item, reason);
-                return null;
+                return reason == null ? null : new Finding(originals[index], reason);
             }
-            catch (Exception) { return $"WinGet couldn’t check installer compatibility for {item.Package}."; }
+            catch (Exception ex) { return new Finding(null, $"WinGet couldn’t check installer compatibility for {item.Package}. {Failure(ex)}"); }
         }));
-        return problems.OfType<string>().ToList();
+        return findings.OfType<Finding>().ToList();
     }
 
     internal static bool? ParseShow(string output)
@@ -88,7 +95,7 @@ internal static class InstallerCompatibility
             if (scope != "machine" || !Regex.IsMatch(item.Name, @"^PowerShell 7(?:\.\d+){0,3}-(x64|x86|arm64)$", RegexOptions.IgnoreCase))
                 return null;
             if (await available(scope, "wix") == false && await available(scope, "msi") == false &&
-                await available(scope, "msix") == true)
+                (await available(scope, "msix") == true || await available("user", "msix") == true))
                 return "WinGet offers MSIX but no matching MSI upgrade for this PowerShell installation. " + Advice(item.Package);
             return null;
         }

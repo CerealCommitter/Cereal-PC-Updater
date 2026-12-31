@@ -45,7 +45,7 @@ WinGet can list a newer version even when it has no installer for your copy. For
 When these checks identify a mismatch, the version stays visible under **Manual**. Open the row to read the reason and follow **Publisher instructions**. The updater won’t uninstall a copy, change who it’s installed for or switch package formats to make the update work. A WinGet rejection for an unmatched package or incompatible installer also moves that offer to **Manual** until the next scan.
 
 - For PhotoCraft 0.25.0, the updater checks that the existing installation is for everyone and requests the same setting from the MSI. This applies to individual and batch updates.
-- For Windows Subsystem for Linux, open the item details and choose **Update with WSL** to use Microsoft’s `wsl.exe --update` command instead of WinGet. Save Linux and Docker work first. This separate confirmation requests the latest WSL version, which can differ from the WinGet offer. If verification is inconclusive, run `wsl --version` in Windows Terminal. This command does not update packages inside Linux distributions.
+- For Windows Subsystem for Linux, save Linux and Docker work first. Open item details and choose **Update with WSL** to confirm Microsoft’s `wsl.exe --update` command. This requests the latest WSL release and leaves packages inside Linux distributions alone. The updater checks `wsl --version` and accepts a newer installed version that meets or exceeds the WinGet offer. If verification is inconclusive, check `wsl --version` in Windows Terminal and scan again. To retry a canceled or failed native update, choose **Update with WSL** again in item details.
 
 ### Tracking an update
 

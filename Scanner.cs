@@ -289,14 +289,23 @@ static class Scanner
         return InstallResult(process.ExitCode, string.Join(" ", messages).Trim().TakeLastText(3000));
     }
 
+    internal static bool CanUpdateWsl(Entry item) =>
+        item.Group == "Applications" && item.Package == "Microsoft.WSL" && item.UpdateId == "" &&
+        !item.AwaitingCheck && (item.Ready || item.ManualVersion != "");
+
     internal static ProcessStartInfo WslCommand(Entry item)
     {
-        if (item.Package != "Microsoft.WSL" || item.UpdateId != "" || !item.Ready)
+        if (!CanUpdateWsl(item))
             throw new InvalidOperationException("This is not a WSL update.");
         return new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "wsl.exe"))
         {
             UseShellExecute = false,
             WorkingDirectory = Environment.SystemDirectory,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+            Environment = { ["WSL_UTF8"] = "1" },
             ArgumentList = { "--update" }
         };
     }
@@ -304,12 +313,49 @@ static class Scanner
     internal static async Task<bool> UpdateWsl(Entry item, InstallProgress progress)
     {
         progress.Stage = "Updating WSL";
-        using var process = Process.Start(WslCommand(item))!;
+        using var process = new Process { StartInfo = WslCommand(item) };
+        try { process.Start(); }
+        catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        {
+            throw new BatchSkippedException("WSL update canceled.", voluntary: true);
+        }
         progress.ProcessId = process.Id;
+        using var done = new CancellationTokenSource();
+        var output = Drain(process.StandardOutput, null, done.Token);
+        var error = Drain(process.StandardError, null, done.Token);
         await process.WaitForExitAsync();
-        if (process.ExitCode != 0)
-            throw new InvalidOperationException($"wsl --update exited with code 0x{process.ExitCode:X8}. Run wsl --version to check the installed release.");
-        return false;
+        done.CancelAfter(TimeSpan.FromSeconds(1));
+        var detail = string.Join(" ", await Task.WhenAll(output, error)).Replace("\0", "").Trim();
+        return WslResult(process.ExitCode, detail);
+    }
+
+    internal static bool WslResult(int code, string detail) => unchecked((uint)code) switch
+    {
+        0 => false,
+        3010 or 0x80070BC2 => true,
+        1223 or 0x800704C7 or 1602 or 0x80070642 => throw new BatchSkippedException("WSL update canceled.", voluntary: true),
+        _ => throw new InvalidOperationException($"wsl --update exited with code 0x{code:X8}. {detail}")
+    };
+
+    internal static Task<string> WslVersion() => Run(Path.Combine(Environment.SystemDirectory, "wsl.exe"), 15, "--version");
+
+    internal static bool VerifyWsl(Entry item, string output)
+    {
+        // Only the first line describes WSL itself. Kernel and Windows versions
+        // follow. Older WSL clients can write UTF-16 even on a redirected pipe.
+        var line = output.Replace("\0", "").TrimStart().Split(['\r', '\n'], 2)[0];
+        var match = Regex.Match(line, @"(?i)\bWSL\b[^0-9\r\n]*(\d+\.\d+\.\d+(?:\.\d+)?)\s*$");
+        var offer = item.ManualVersion != "" ? item.ManualVersion : item.Target;
+        static Version Full(Version v) => new(v.Major, v.Minor, Math.Max(0, v.Build), Math.Max(0, v.Revision));
+        if (!CanUpdateWsl(item) || !Version.TryParse(match.Groups[1].Value, out var actual) ||
+            !Version.TryParse(offer, out var expected) || !Version.TryParse(item.Current, out var previous) ||
+            Full(actual) < Full(expected) || Full(actual) <= Full(previous)) return false;
+        item.Current = actual.ToString();
+        item.Target = item.ManualVersion = "";
+        item.Chosen = false;
+        item.State = "Checked";
+        item.Source = "Verified with wsl --version";
+        return true;
     }
 
     internal static bool InstallResult(int code, string detail) => unchecked((uint)code) switch
@@ -352,8 +398,14 @@ static class Scanner
         item.AwaitingCheck = true;
         item.Chosen = false;
         item.ClientRelease = null;
+        if (item.ManualVersion != "" && item.Target == "")
+        {
+            item.Target = item.ManualVersion;
+            item.ManualVersion = "";
+        }
         var known = item.Current == "" ? "" : $" Last known version: {item.VersionText(item.Current)}.";
-        item.Source += $"\n{reason}{known} Requested: {item.VersionText(item.Target)}. Scan again to verify.";
+        var label = item.Package == "Microsoft.WSL" ? "WinGet offer" : "Requested";
+        item.Source += $"\n{reason}{known} {label}: {item.VersionText(item.Target)}. Scan again to verify.";
         item.State = "Review";
     }
 
@@ -522,7 +574,11 @@ static class Scanner
             catch (Exception ex) { return feed.Id + " • " + ex.Message; }
         }));
         var errors = results.OfType<string>().ToList();
-        errors.AddRange(await compatibility);
+        foreach (var finding in await compatibility)
+        {
+            if (finding.Item == null) errors.Add(finding.Message);
+            else InstallerCompatibility.Manual(finding.Item, finding.Message);
+        }
         try { await gpu; } catch (Exception ex) { errors.Add("NVIDIA • " + ex.Message); }
         try { await bios; } catch (Exception ex) { errors.Add("ASRock • " + ex.Message); }
         return errors;

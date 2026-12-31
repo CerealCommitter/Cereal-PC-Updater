@@ -40,7 +40,7 @@ internal static partial class RunningApplications
 
     internal static string? Image(Entry item)
     {
-        if (item.Group != "Applications" || !item.Ready || item.Package == "" || item.UpdateId != "") return null;
+        if (item.Group != "Applications" || !(item.Ready || Scanner.CanUpdateWsl(item)) || item.Package == "" || item.UpdateId != "") return null;
         var icon = LocalPath(Scanner.IconPath(item.Icon));
         var folder = Path.TrimEndingDirectorySeparator(LocalPath(item.InstallDir));
         if (folder != "" && !SpecificDirectory(folder)) return null;

@@ -92,6 +92,27 @@ public partial class MainWindow
         Check(!ConfirmUpdates(batch) && confirmation.Contains("only once") && confirmation.Contains("3 updates marked Administrator") &&
             confirmation.Contains("Your account"), "Missing single approval warning");
 
+        var photo = App("PhotoCraft");
+        photo.Package = "ArtCraft.PhotoCraft";
+        photo.Target = "0.25.0";
+        photo.InstallScope = "machine";
+        CancelConfirmation(false);
+        Check(!ConfirmUpdates([photo]) && confirmation.Contains("installed for everyone") &&
+            confirmation.Contains("Administrator approval required"), "Explain PhotoCraft installation scope before approval");
+        var wsl = App("Windows Subsystem for Linux");
+        wsl.Package = "Microsoft.WSL";
+        InstallerCompatibility.Manual(wsl, "Use WSL");
+        string[] actions = [];
+        _ = Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+        {
+            var dialog = OwnedWindows.Cast<Window>().Single(x => x.Title == "Item details");
+            actions = Find<Button>(dialog).Where(x => x.IsVisible).Select(x => x.Content).OfType<string>().ToArray();
+            dialog.DialogResult = false;
+        }));
+        Show(wsl);
+        Check(actions.Contains("Update with WSL") && actions.Contains("Publisher instructions") && !actions.Contains("Update"),
+            "Manual WSL details must offer the native action without an automatic WinGet retry");
+
         var pruning = new List<Entry>(batch) { App("Uncertain") };
         static IEnumerable<T> Find<T>(DependencyObject root) where T : DependencyObject
         {
