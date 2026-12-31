@@ -205,14 +205,12 @@ public partial class MainWindow
         Scanner.Unconfirmed(offer, "Unconfirmed.");
         check(offer.Source.Contains("Last known version: 621.01. Requested: 622.05."), "Unconfirmed NVIDIA driver");
         Entry Offered(string id) => new() { Group = "Windows", Name = id, UpdateId = id, Target = "KB1", State = "Update" };
-        var windows = WindowsUpdates.Combine(filter => filter == "" ? [Offered("a.1")] :
+        var windows = WindowsUpdates.Combine([Offered("a.1")], filter =>
             filter == " and DeploymentAction='OptionalInstallation'" ? [Offered("a.1"), Offered("b.1")] : throw new Exception(filter));
         check(windows is { OptionalProblem: "", Updates: [{ UpdateId: "a.1", Automatic: true, NeedsReview: false }, { UpdateId: "b.1", Ready: true, Automatic: false, NeedsReview: true, DisplayState: "Optional" }] },
             "Optional Windows updates");
-        check(WindowsUpdates.Combine(filter => filter == "" ? [Offered("a.1")] : throw new Exception("offline")) is { OptionalProblem: "offline", Updates.Count: 1 },
+        check(WindowsUpdates.Combine([Offered("a.1")], _ => throw new Exception("offline")) is { OptionalProblem: "offline", Updates.Count: 1 },
             "A failed optional search keeps the other updates");
-        try { WindowsUpdates.Combine(_ => throw new Exception("offline")); check(false, "A failed Windows search must be reported"); }
-        catch (Exception ex) when (ex.Message == "offline") { }
         var lookups = new List<string>();
         int Lookup(bool optional) => WindowsUpdates.Find(filter => { lookups.Add(filter); return filter.Contains("OptionalInstallation") == optional ? 1 : 0; }, x => x, Guid.Empty, 7);
         check(Lookup(false) == 1 && lookups.Count == 1 && Lookup(true) == 1 && lookups.Count == 3 &&
@@ -281,7 +279,7 @@ public partial class MainWindow
         Check(Steam(6, 1) is { State: "Pending", Name: "Game \"Deluxe\"", Policy: "On launch" }, "Steam quoted fields");
         Check(Steam(4, 2) is { State: "No update flagged", Policy: "High priority" }, "Steam preferences");
         Check(Steam(2) is { State: "Installing", LauncherUpdate: false } && Steam(260)!.State == "Updating", "Install vs update");
-        Check(Steam(132)!.State == "Needs repair" && Steam(36)!.NeedsReview && Steam(2052) == null && Steam(20)!.State == "Optional", "Steam flags");
+        Check(Steam(132)!.State == "Needs repair" && Steam(36)!.NeedsReview && Steam(2052) == null && Steam(20) is { State: "Optional", NeedsReview: false }, "Steam flags");
         Check(Steam(12)!.State == "Queued" && !Steam(516)!.Ready, "Steam queue");
 
         var service = SteamService();

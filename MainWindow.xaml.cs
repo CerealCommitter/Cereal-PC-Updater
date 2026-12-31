@@ -20,8 +20,9 @@ public partial class MainWindow : Window
     bool GamesView => groups[group] == "Games";
     LegendaryConnection? legendary;
     CancellationTokenSource? skipWindows, skipScopes;
-    Task<WindowsOffers>? windowsSearch;
-    Func<WindowsOffers> checkWindows = WindowsUpdates.Check;
+    WindowsSearches? windowsSearch;
+    Func<string, List<Entry>> searchWindows = WindowsUpdates.Search;
+    TimeSpan windowsLimit = TimeSpan.FromSeconds(120);
     TimeSpan[] windowsRetries = [TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(30)];
     bool? showLaunchers;
     string lastSuccess = "";
@@ -45,10 +46,13 @@ public partial class MainWindow : Window
         LayoutLaunchers();
     }
 
-    Task<WindowsOffers> WindowsSearch()
+    // Joins a search that is still running, and adds the optional search if that one lacks it.
+    WindowsSearches WindowsSearch(bool optional = true)
     {
-        if (windowsSearch?.IsCompleted != false) windowsSearch = Task.Run(checkWindows);
-        return windowsSearch;
+        var running = windowsSearch?.Done == false ? windowsSearch : null;
+        if (running == null || optional && running.All == null)
+            windowsSearch = WindowsSearches.Start(searchWindows, optional, running?.Standard);
+        return windowsSearch!;
     }
     int group, tab;
     bool busy = true;
@@ -297,13 +301,15 @@ public partial class MainWindow : Window
             Selected.Content = advanced ? $"Update Steam games ({updates.Count})" : "Update individually";
             Selected.IsEnabled = !busy && advanced && updates.Count > 0;
         }
-        SelectAll.IsEnabled = visible.Any(x => x.Automatic);
+        SelectAll.IsEnabled = visible.Any(x => x.Automatic || x.Ready && x.Chosen);
         SelectAll.IsChecked = SelectAll.IsEnabled && visible.All(x => !x.Automatic || x.Chosen);
     }
     void Toggle(object sender, RoutedEventArgs e) => Selection();
     void SelectVisible(object sender, RoutedEventArgs e)
     {
-        foreach (var x in visible.Where(x => x.Automatic)) x.Chosen = SelectAll.IsChecked == true;
+        bool select = SelectAll.IsChecked == true;
+        // Selecting leaves optional updates alone. Clearing includes them.
+        foreach (var x in visible.Where(x => select ? x.Automatic : x.Ready)) x.Chosen = select;
         Table.Items.Refresh(); Selection();
     }
     void Status(string title, string detail, string action, bool working)
@@ -344,11 +350,11 @@ public partial class MainWindow : Window
         void OfferSkip()
         {
             Action.Content = skip.IsCancellationRequested ? "Windows check skipped" : "Skip Windows check";
-            Action.IsEnabled = !skip.IsCancellationRequested && !windows.IsCompleted;
-            if (windows.IsCompleted && !skip.IsCancellationRequested) Action.Content = "Scanning…";
+            Action.IsEnabled = !skip.IsCancellationRequested && !windows.Done;
+            if (windows.Done && !skip.IsCancellationRequested) Action.Content = "Scanning…";
         }
         OfferSkip();
-        _ = windows.ContinueWith(t =>
+        _ = windows.All!.ContinueWith(t =>
         {
             _ = t.Exception;
             if (skipWindows == skip) OfferSkip();
@@ -377,8 +383,7 @@ public partial class MainWindow : Window
         Note($"Direct publisher checks • {local.Count(x => x.PublisherVersion != "")} versions received");
         try
         {
-            skip.Token.ThrowIfCancellationRequested();
-            var wu = await windows.WaitAsync(TimeSpan.FromSeconds(120), skip.Token);
+            var wu = await windows.Offers(windowsLimit, skip.Token);
             WindowsUpdates.MatchDrivers(wu.Updates, local);
             local.AddRange(wu.Updates);
             windowsChecked = true;
@@ -473,7 +478,7 @@ public partial class MainWindow : Window
         if (skipScopes != null) { skipScopes.Cancel(); return; }
         if (skipWindows != null)
         {
-            if (windowsSearch?.IsCompleted == true) return;
+            if (windowsSearch?.Done == true) return;
             skipWindows.Cancel();
             Action.IsEnabled = false;
             Action.Content = "Windows check skipped";
@@ -834,28 +839,34 @@ public partial class MainWindow : Window
     async Task<Dictionary<Entry, string>> VerifyWindows(List<Entry> patches, CancellationToken token)
     {
         var open = patches.ToDictionary(x => x, _ => "Windows Update could not confirm the result. Scan again.");
-        var limit = TimeSpan.FromSeconds(120);
         try
         {
             // A search from before the installation can't confirm it.
-            if (windowsSearch is { IsCompleted: false } earlier)
-                await ((Task)earlier).WaitAsync(limit, token).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
+            if (windowsSearch is { Done: false } earlier)
+                await ((Task?)earlier.All ?? earlier.Standard).WaitAsync(windowsLimit, token).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
             token.ThrowIfCancellationRequested();
-            if (windowsSearch?.IsCompleted == false) throw new TimeoutException("The previous search is still running.");
+            if (windowsSearch?.Done == false) throw new TimeoutException("The previous search is still running.");
             for (int attempt = 0; ; attempt++)
             {
                 try
                 {
-                    var offers = await WindowsSearch().WaitAsync(limit, token);
+                    var search = WindowsSearch(open.Keys.Any(x => x.Optional));
+                    var offers = await search.Offers(windowsLimit, token);
                     foreach (var update in open.Keys.ToList())
                     {
-                        if (offers.Updates.Any(x => x.UpdateId == update.UpdateId))
-                            open[update] = "Windows reported success but still lists this update. Restart Windows, then scan again.";
+                        // The ID is followed by the revision. A newer revision still needs installing.
+                        var offer = offers.Updates.Find(x => x.UpdateId.Split('.')[0] == update.UpdateId.Split('.')[0]);
+                        if (offer != null)
+                            open[update] = offer.UpdateId == update.UpdateId
+                                ? "Windows reported success but still lists this update. Restart Windows, then scan again."
+                                : "Windows now offers another revision of this update. Scan again.";
                         else if (update.Optional && offers.OptionalProblem != "")
                             open[update] = "Windows Update could not confirm the result. Scan again.";
                         else open.Remove(update);
                     }
                     if (offers.OptionalProblem != "") Note("Windows verification • " + offers.OptionalProblem);
+                    // A search that outlasted its limit can't be repeated until it ends.
+                    if (!search.Done) return open;
                 }
                 catch (Exception ex) when (ex is not (OperationCanceledException or TimeoutException))
                 {
@@ -977,8 +988,8 @@ public partial class MainWindow : Window
     void Coverage() => Dialog("Scan coverage", PanelText(
         "Update   •   An installable version was listed by WinGet or Windows Update. Overview covers the whole PC. Category buttons cover that category, including filtered rows. Selected updates can span categories.\n\n" +
         "Checked   •   No newer release was reported by the matched source. This does not guarantee the latest release.\n\n" +
-        "Review   •   A publisher lists a newer build or the installed version is uncertain. Check the app’s own updater.\n\n" +
-        "Optional   •   Windows offers this update without installing it automatically. Update all leaves it out. Install it from its own row or select it.\n\n" +
+        "Review   •   A publisher lists a newer build or the installed version is uncertain. Check the app’s own updater. Optional Windows updates are listed here too.\n\n" +
+        "Optional   •   Windows returned this update only when asked for optional ones. Update all leaves it out. Install it from its own row or select it.\n\n" +
         "Inventory   •   Local record only. Windows Update searches the PC for applicable patches, drivers and firmware. Offers appear as separate rows. Check the manufacturer for other BIOS and driver releases.\n\n" +
         "Games   •   Xbox uses the public Microsoft Store listing. Ubisoft Connect uses publisher metadata and downloaded patches. Steam components can have content updates with the same build number. Startup checks the Steam client against Valve’s stable release. Game update flags are local. Open Steam before refreshing. Epic reads classic and EGLv2 installations and recent launcher checks. Legendary can compare unmatched games. Steam Update asks to enable Advanced Steam Integration and queues the selected game. Epic Update only tries the selected game’s launcher button. Update and play may launch the game. PC updates exclude games.\n\n" +
         "Direct stable feeds cover supported Chrome, Firefox, PowerShell, PowerToys, GitHub CLI and uv installations. Windows 11 GeForce checks use NVIDIA Game Ready releases for exact model matches. Supported ASRock boards are checked against ASRock BIOS listings. WinGet uses a community catalog. Double-click a row for sources."));

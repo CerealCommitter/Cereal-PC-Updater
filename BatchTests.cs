@@ -411,26 +411,27 @@ public partial class MainWindow
                 "Stop waiting must detach safely");
             stuck.SetResult(false);
             view.Window.Close();
-            var (realCheck, realRetries) = (checkWindows, windowsRetries);
+            var (realSearch, realRetries, realLimit) = (searchWindows, windowsRetries, windowsLimit);
             try
             {
                 windowsRetries = [TimeSpan.Zero, TimeSpan.Zero];
-                async Task<(bool Verified, int Searches, string Text)> Confirm(bool optional, params Func<Entry, WindowsOffers>[] answers)
+                async Task<(bool Verified, int Searches, string Text)> Confirm(bool optional, params Func<Entry, bool, List<Entry>>[] answers)
                 {
                     var update = new Entry { Group = "Windows", Name = "Sample patch", UpdateId = "a.1", Target = "KB1", Optional = optional, State = optional ? "Optional" : "Update" };
                     items = [update];
                     int searches = 0;
-                    checkWindows = () => answers[Math.Min(searches++, answers.Length - 1)](update);
+                    searchWindows = filter => filter == "" ? answers[Math.Min(searches++, answers.Length - 1)](update, false) : answers[Math.Min(searches - 1, answers.Length - 1)](update, true);
                     await RunUpdates([update], (_, _) => Task.FromResult(false), () => Task.FromResult(catalog));
                     lastResults!.Window.UpdateLayout();
                     var text = Body(lastResults.Window);
                     lastResults.Window.Close();
                     return (items.Count == 0 && text.Contains("1 verified"), searches, text);
                 }
-                WindowsOffers Offline(Entry _) => throw new Exception("Network unavailable");
-                WindowsOffers Listed(Entry x) => new([x]);
-                WindowsOffers Gone(Entry _) => new([]);
-                WindowsOffers Partial(Entry _) => new([], "Optional search failed");
+                List<Entry> Offline(Entry _, bool optional) => throw new Exception("Network unavailable");
+                List<Entry> Listed(Entry x, bool optional) => optional == x.Optional ? [x] : [];
+                List<Entry> Gone(Entry _, bool optional) => [];
+                List<Entry> Partial(Entry _, bool optional) => optional ? throw new Exception("Optional search failed") : [];
+                List<Entry> Revised(Entry _, bool optional) => optional ? [] : [new() { UpdateId = "a.2" }];
                 Check(await Confirm(false, Gone) is (true, 1, _), "Verify a Windows update once");
                 Check(await Confirm(false, Offline, Listed, Gone) is (true, 3, _), "Verify again after a dropped connection or a late listing");
                 Check(await Confirm(false, Offline) is (false, 3, var failed) && failed.Contains("could not confirm"), "Unconfirmed after every retry");
@@ -438,8 +439,45 @@ public partial class MainWindow
                 Check(await Confirm(false, Partial) is (true, 1, _) && await Confirm(true, Partial, Gone) is (true, 2, _) && await Confirm(true, Partial) is (false, 3, _),
                     "An optional update needs the optional search");
 
-                var earlier = new TaskCompletionSource<WindowsOffers>();
-                windowsSearch = earlier.Task;
+                Check(await Confirm(true, Listed, Gone) is (true, 2, _), "Optional listing disappears");
+                Check(await Confirm(false, Revised) is (false, 3, var revised) && revised.Contains("another revision"), "A newer revision is not verified");
+
+                using var release = new ManualResetEventSlim();
+                List<Entry> Slow(bool slow) { if (slow) release.Wait(TimeSpan.FromSeconds(20)); return []; }
+                windowsLimit = TimeSpan.FromMilliseconds(300);
+                Check(await Confirm(false, (_, optional) => Slow(optional)) is (true, 1, _), "A standard update doesn't wait for the optional search");
+                Check(await Confirm(true, (_, optional) => Slow(optional)) is (false, 1, _) && windowsSearch is { Done: false }, "A slow optional search stays unconfirmed");
+                release.Set();
+                await windowsSearch!.All!;
+                release.Reset();
+                Check(await Confirm(false, (_, _) => Slow(true)) is (false, 1, _), "A slow standard search stays unconfirmed");
+                var joined = WindowsSearch();
+                Check(joined.All != null && !joined.Done, "A scan adds the optional search to one still running");
+                release.Set();
+                await joined.All!;
+                release.Reset();
+                var late = new Entry { UpdateId = "d.1" };
+                searchWindows = filter => { if (filter != "") Slow(true); return filter == "" ? [late] : []; };
+                var partial = await WindowsSearch().Offers(windowsLimit, default);
+                Check(partial.Updates.SequenceEqual([late]) && partial.OptionalProblem.Contains("timed out"), "Keep standard results when the optional search is slow");
+                using (var skipped = new CancellationTokenSource())
+                {
+                    skipped.Cancel();
+                    var kept = await windowsSearch!.Offers(windowsLimit, skipped.Token);
+                    Check(kept.Updates.SequenceEqual([late]) && kept.OptionalProblem.Contains("skipped"), "Keep standard results when the check is skipped");
+                }
+                release.Set();
+                await windowsSearch!.All!;
+                windowsLimit = realLimit;
+                windowsRetries = [TimeSpan.FromMinutes(5)];
+                var canceling = Confirm(false, Offline);
+                while (!log[0].Contains("checking again")) await Task.Delay(20);
+                tracking!.Cancel();
+                Check(await canceling.WaitAsync(TimeSpan.FromSeconds(5)) is (false, 1, _), "Stop waiting between checks");
+                windowsRetries = [TimeSpan.Zero, TimeSpan.Zero];
+
+                var earlier = new TaskCompletionSource<List<Entry>>();
+                windowsSearch = new(earlier.Task, null);
                 var waiting = Confirm(false, Gone);
                 Check(!waiting.IsCompleted, "Wait for a search from before the installation");
                 earlier.SetException(new Exception("Old search failed"));
@@ -454,14 +492,28 @@ public partial class MainWindow
                 SelectAll.IsChecked = true;
                 SelectVisible(SelectAll, new RoutedEventArgs());
                 Check(!choice.Chosen && standard.Chosen && Equals(Action.Content, "Update all on PC (1)"), "Update all and select all leave optional updates out");
+                choice.Chosen = true;
+                SelectAll.IsChecked = false;
+                SelectVisible(SelectAll, new RoutedEventArgs());
+                Check(!choice.Chosen && !standard.Chosen, "Clearing select all clears optional updates");
+                tab = 1;
+                ShowSummary();
+                Check(visible.SequenceEqual([standard]) && TabLabels()[1].EndsWith("  1"), "The Automatic tab leaves optional updates out");
+                tab = 0;
                 items = [choice];
                 ShowSummary();
                 Check(!SelectAll.IsEnabled && Equals(Action.Content, "Review items"), "An optional update alone needs review");
+                choice.Chosen = true;
+                Selection();
+                Check(SelectAll is { IsEnabled: true, IsChecked: true }, "A ticked optional update can be cleared");
+                SelectAll.IsChecked = false;
+                SelectVisible(SelectAll, new RoutedEventArgs());
+                Check(!choice.Chosen && !SelectAll.IsEnabled, "Clear a ticked optional update");
                 ActionClick(Action, new RoutedEventArgs());
                 Check(tab == 2 && visible.SequenceEqual([choice]), "Review shows the optional update");
                 tab = 0;
             }
-            finally { (checkWindows, windowsRetries, windowsSearch) = (realCheck, realRetries, null); }
+            finally { (searchWindows, windowsRetries, windowsLimit, windowsSearch) = (realSearch, realRetries, realLimit, null); }
             Note("Optional Windows updates and repeated verification tests passed");
             Note("Batch warning, totals, retry and restart tests passed");
         }

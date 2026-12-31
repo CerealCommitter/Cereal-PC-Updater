@@ -22,6 +22,32 @@ public sealed class UpdateCallback : IUpdateCallback
 // OptionalProblem is set when the optional search failed, so its updates are unknown.
 sealed record WindowsOffers(List<Entry> Updates, string OptionalProblem = "");
 
+// Standard finishes first, so a slow optional search can't hold back or lose its results.
+sealed record WindowsSearches(Task<List<Entry>> Standard, Task<WindowsOffers>? All)
+{
+    internal bool Done => All?.IsCompleted ?? Standard.IsCompleted;
+
+    internal static WindowsSearches Start(Func<string, List<Entry>> search, bool optional, Task<List<Entry>>? standard = null)
+    {
+        var first = standard ?? Task.Run(() => search(""));
+        _ = first.ContinueWith(t => _ = t.Exception, TaskScheduler.Default);
+        if (!optional) return new(first, null);
+        var all = Task.Run(async () => WindowsUpdates.Combine(await first, search));
+        _ = all.ContinueWith(t => _ = t.Exception, TaskScheduler.Default);
+        return new(first, all);
+    }
+
+    // Each search has its own time limit.
+    internal async Task<WindowsOffers> Offers(TimeSpan limit, CancellationToken token)
+    {
+        var standard = await Standard.WaitAsync(limit, token);
+        if (All == null) return new(standard);
+        try { return await All.WaitAsync(limit, token); }
+        catch (TimeoutException) { return new(standard, "Search timed out. Scan again to retry."); }
+        catch (OperationCanceledException) { return new(standard, "Check skipped. Scan again to retry."); }
+    }
+}
+
 static class WindowsUpdates
 {
     // Windows leaves these out unless they are requested by name.
@@ -35,14 +61,10 @@ static class WindowsUpdates
         if ((int)result.ResultCode != 2) throw new Exception("Windows Update search incomplete.");
         return result.Updates;
     }
-    public static WindowsOffers Check()
+    internal static List<Entry> Search(string filter) => Read(Search(Create("Microsoft.Update.Session"), filter));
+    internal static WindowsOffers Combine(List<Entry> standard, Func<string, List<Entry>> search)
     {
-        dynamic session = Create("Microsoft.Update.Session");
-        return Combine(filter => Read(Search(session, filter)));
-    }
-    internal static WindowsOffers Combine(Func<string, List<Entry>> search)
-    {
-        var found = search("");
+        var found = standard.ToList();
         try
         {
             foreach (var row in search(Optional).Where(x => found.All(y => y.UpdateId != x.UpdateId)))

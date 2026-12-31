@@ -72,8 +72,8 @@ public sealed class Entry : System.ComponentModel.INotifyPropertyChanged
     public string InstallDir { get; set; } = "";
     public bool StoreDetected { get; set; }
     public DateTime? LastCheck { get; set; }
-    public bool NeedsReview => DisplayState == "Check in app" || State is "Review" or "Check Epic" or "Different build" or "Needs repair"
-        or "Check failed" or "Stale check" or "Incomplete" or "No match" or "Check Steam" or "Optional";
+    public bool NeedsReview => Optional || DisplayState == "Check in app" || State is "Review" or "Check Epic" or "Different build" or "Needs repair"
+        or "Check failed" or "Stale check" or "Incomplete" or "No match" or "Check Steam";
     public bool LauncherInstaller => Package.Equals("EpicGames.EpicGamesLauncher", StringComparison.OrdinalIgnoreCase)
         || Package.Equals("Valve.Steam", StringComparison.OrdinalIgnoreCase);
     public string StoreButton => ClientRelease != null ? LauncherVersions.Xbox(this) ? "Open Store" : "Open Ubisoft" : Store == "Steam" ? IsClient ? "Open Steam" : "View in Steam" : IsClient ? "Open Epic" : "Epic library";

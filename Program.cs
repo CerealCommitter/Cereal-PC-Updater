@@ -23,7 +23,7 @@ static class Program
                 var issues = Scanner.Publishers(items).GetAwaiter().GetResult();
                 File.WriteAllLines("scan.local.txt", new[] { $"{items.Count} records, {items.Count(x => x.Automatic)} upgrades" }
                     .Concat(items.Where(x => x.PublisherVersion != "").Select(x => x.Name + " " + x.PublisherVersion)).Concat(issues));
-                var updates = WindowsUpdates.Check();
+                var updates = WindowsUpdates.Combine(WindowsUpdates.Search(""), WindowsUpdates.Search);
                 File.AppendAllText("scan.local.txt", $"{updates.Updates.Count} Windows updates{(updates.OptionalProblem == "" ? "" : ", optional check failed: " + updates.OptionalProblem)}");
                 return 0;
             }
