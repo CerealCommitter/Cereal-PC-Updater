@@ -43,9 +43,13 @@ internal static class Program
                 object Field(string name) => matches[0]!.GetType().GetProperty(name)!.GetValue(matches[0])!;
                 if (matches.Count != 1 || (int)Field("Pid") != child.Id || (int)Field("Windows") != windows)
                     throw new Exception("Unexpected fixture identity or window count.");
+                var api = typeof(Entry).Assembly.GetType("ComputerUpdater.InstallerWindows")!;
+                var setup = api.GetMethod("Inspect")!.Invoke(null, [child.Id, null]);
+                var handle = (nint)api.GetProperty("Window")!.GetValue(setup)!;
+                if ((handle != 0) != (windows > 0))
+                    throw new Exception("Installer reveal must ignore invisible and zero-size helper windows.");
                 if (windows == 1)
                 {
-                    var api = typeof(Entry).Assembly.GetType("ComputerUpdater.InstallerWindows")!;
                     var flash = api.GetMethod("FlashIfBackground", BindingFlags.Static | BindingFlags.NonPublic)!;
                     if (!(bool)flash.Invoke(null, [Field("Window")])!)
                         throw new Exception("A background fixture should request a taskbar flash.");

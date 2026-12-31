@@ -232,6 +232,56 @@ public partial class MainWindow
         browser.InstallDir = @"D:\Tools\Browser";
         Check(RunningApplications.Conflict(browser, snapshot: [new(6, 0, 1, @"D:\Tools\Browser\bin\renderer.exe")]) != null,
             "Non-Git helper detection");
+        var notice = TestCompetingInstaller();
+        (string Heading, string Hint, bool Alert) TestCompetingInstaller()
+        {
+            var time = DateTime.Today.AddHours(9).ToFileTime();
+            Dictionary<int, RunningApplications.ProcessInfo> earlier = new()
+            {
+                [10] = new(10, 0, time, @"C:\Apps\WinGet.exe"),
+                [11] = new(11, 10, time, @"C:\Windows\conhost.exe"),
+                [12] = new(12, 10, time + 1, @"C:\Temp\Git-2.56.1.2-64-bit.exe"),
+                [13] = new(13, 12, time + 2, @"C:\Temp\Git-2.56.1.2-64-bit.tmp"),
+                [14] = new(14, 12, time - 1, @"C:\Unrelated.exe"),
+                [15] = new(15, 10, time, @"C:\Apps\OpenConsole.exe")
+            };
+            var gitSetup = CompetingInstaller.Find(earlier).Single();
+            Check(gitSetup is { Product: "Git", WinGetId: 10 } &&
+                CompetingInstaller.WindowOwners(gitSetup.Setup, earlier).SetEquals([12, 13]),
+                "Identify the earlier Git setup and its live child without stale PID links");
+            earlier[12] = earlier[12] with { Started = time - 10 };
+            Check(!CompetingInstaller.Find(earlier).Any() && CompetingInstaller.WindowOwners(gitSetup.Setup, earlier).Count == 0,
+                "Reused WinGet and installer PIDs cannot authorize a window or a warning");
+            earlier.Remove(12);
+            Check(!CompetingInstaller.Find(earlier).Any(), "WinGet scans and console hosts are not installers");
+            earlier[17] = new(17, 90, time, System.IO.Path.Combine(System.IO.Path.GetTempPath(), @"WinGet\Vendor.Editor.2.0\app.exe"));
+            Check(CompetingInstaller.Find(earlier).Single() is { Product: "Editor", WinGetId: null },
+                "Detached WinGet setup survives the loss of its parent");
+            var waiting = new InstallProgress { Other = gitSetup };
+            waiting.Observe("Successfully verified installer hash");
+            var notice = waiting.Describe(default);
+            Check(notice.Heading == "Waiting for Git installer to finish" && notice.Alert && notice.Hint.Contains("No installer window") &&
+                waiting.Describe(new(true, 0, false)).Heading == "Check Windows approval" &&
+                !waiting.Describe(new(false, 123, false)).Alert, "Give the current prompt priority over competing installers");
+            waiting.Observe("Starting package install...");
+            Check(waiting.Describe(default).Heading == "Installing", "Resume normal status as soon as setup starts");
+            foreach (var (label, expected) in new[] { ("Check again", InstallerChoice.Recheck),
+                ("Cancel", InstallerChoice.Cancel), ("Continue anyway", InstallerChoice.Continue) })
+            {
+                bool show = expected == InstallerChoice.Recheck;
+                bool valid = false;
+                _ = Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+                {
+                    var dialog = OwnedWindows.Cast<Window>().Single(x => x.Title == "Another installer is running");
+                    if (show) captureView("installer-warning.local.png", (FrameworkElement)dialog.Content);
+                    valid = Body(dialog).Contains("Git installer") && Find<Button>(dialog).Any(x => Equals(x.Content, "Show installer")) == show;
+                    Find<Button>(dialog).Single(x => Equals(x.Content, label)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                }));
+                Check(InstallerWarning(gitSetup with { CanReveal = show }) == expected && valid, "Installer warning choice " + label);
+            }
+            Note("Competing WinGet, detached setup, foreground identity and preflight warning tests passed");
+            return notice;
+        }
         var monitor = new InstallActivity();
         var stalled = new InstallProgress.Reading("Installing", .4);
         var consoleOnly = new InstallActivity();
@@ -508,6 +558,11 @@ public partial class MainWindow
                 return entry == editor ? start.Task : Task.FromResult(false);
             }, () => Task.FromResult(catalog));
             var view = installView!;
+            view.Report(editor, new("Preparing installer"), notice.Heading, notice.Hint, true, false, "Show other installer");
+            view.Window.UpdateLayout();
+            Check(view.Window.Title.StartsWith(notice.Heading) && Body(view.Window).Contains(notice.Heading),
+                "Show the earlier installer in progress, including when it has no visible window");
+            captureView("waiting-installer.local.png", (FrameworkElement)view.Window.Content);
             view.Report(editor, new("Installing"), "Installing", "", false, true);
             view.Window.FontSize = 19;
             view.Window.UpdateLayout();

@@ -650,6 +650,29 @@ public partial class MainWindow : Window
                 if (skip.IsCancellationRequested || !IsLoaded) return;
             }
             batch = batch.OrderByDescending(x => x.NeedsAdmin).ThenBy(x => x.UpdateId != "").ToList();
+            if (!capture && batch.Any(x => x.Package != "" && x.UpdateId == ""))
+            {
+                Status("Checking for active installers", "Looking for earlier WinGet installations…", "Checking…", true);
+                try
+                {
+                    while (await Task.Run(() => CompetingInstaller.Check(0)).WaitAsync(TimeSpan.FromSeconds(3)) is { } other)
+                    {
+                        if (!IsLoaded) return;
+                        Note("Active installer • " + other.Detail);
+                        var choice = InstallerWarning(other);
+                        if (choice == InstallerChoice.Cancel) return;
+                        if (choice == InstallerChoice.Continue) break;
+                    }
+                }
+                catch (Exception ex) when (ex is TimeoutException or IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+                {
+                    Note("Couldn’t check for active installers. Check for unfinished updates before continuing.", true);
+                    if (!IsLoaded || !Dialog("Installer check unavailable", PanelText(
+                        "Check for unfinished installations before continuing. Another installer may delay your updates."), "Continue")) return;
+                }
+                finally { if (IsLoaded) ShowSummary(); }
+                if (!IsLoaded) return;
+            }
             if (!ConfirmUpdates(batch, out autoDefer)) return;
             retryFrom?.Close();
             retryFrom = null;
@@ -665,6 +688,37 @@ public partial class MainWindow : Window
         if (capture) return;
         using var session = new BatchSession(batch);
         await RunUpdates(batch, session.Install, Scanner.Catalog, session, autoDefer: autoDefer);
+    }
+
+    enum InstallerChoice { Cancel, Recheck, Continue }
+
+    InstallerChoice InstallerWarning(CompetingInstaller other)
+    {
+        var body = new StackPanel();
+        if (other.Product != "") body.Children.Add(PanelText(other.Product + " installer"));
+        body.Children.Add(PanelText(other.Detail));
+        body.Children.Add(PanelText("This may be left over from an earlier update. WinGet may wait until it finishes. " +
+            "Check for prompts and let it finish before starting more updates."));
+        var hint = PanelText(other.CanReveal ? "" : "No installer window is available. Setup may be running silently.");
+        if (other.CanReveal)
+        {
+            var show = Btn("Show installer", () =>
+            {
+                if (!other.Reveal()) hint.Text = "Use Alt+Tab to look for the installer, or check again if it has finished.";
+            });
+            show.HorizontalAlignment = HorizontalAlignment.Left;
+            body.Children.Add(show);
+        }
+        body.Children.Add(hint);
+        var choice = InstallerChoice.Cancel;
+        Button? proceed = null;
+        proceed = Btn("Continue anyway", () =>
+        {
+            choice = InstallerChoice.Continue;
+            Window.GetWindow(proceed!)!.DialogResult = false;
+        });
+        return Dialog("Another installer is running", body, "Check again", alternate: proceed)
+            ? InstallerChoice.Recheck : choice;
     }
 
     bool ConfirmUpdates(List<Entry> batch) => ConfirmUpdates(batch, out _);

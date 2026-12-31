@@ -49,6 +49,10 @@ The **PC updates** window follows each item through installation and version che
 - **Stop after this** skips the rest of the queue without interrupting the active installer.
 - **Stop waiting** lets you leave a stalled update and skips the remaining queue. The active installer may continue. Check its status before trying again.
 
+Before you confirm one or more WinGet updates, the updater looks for active installers in your Windows session, including setups left running after **Stop waiting**. If you see **Another installer is running**, check the name, start time and process ID. Use **Show installer** to look for prompts, then **Check again** once setup finishes. **Cancel** keeps your selection. **Continue anyway** takes you to the usual confirmation and may leave WinGet waiting. Avoid starting the same update twice.
+
+If WinGet pauses after downloading, you may see **Waiting for Git installer to finish** or a similar message. **Show other installer** brings the earlier setup forward when it has an accessible window. Silent installers may have no window. The updater rechecks automatically and never stops the other installer. These warnings identify possible conflicts from running processes. They can miss protected processes and installations in other sessions, and cannot confirm which process holds a lock.
+
 After 20 seconds without a progress change, the updater reports how long it has been waiting or shows recent installer activity. For WinGet apps, **Possible stall** appears when a measured, incomplete download stops advancing for 90 seconds or an observed installer shows no progress or significant activity for 90 seconds. The updater samples CPU time and I/O every three seconds and ignores console hosts. The administrator helper reports activity for elevated batches. Windows Update, drivers, unmeasured downloads and setups without an observable installer process show a waiting message without a stall alarm.
 
 Check the installer for prompts and save your work. If setup offers **Cancel**, you can cancel there and let the updater continue once setup exits. The updater never starts a second installation over one it is still tracking.

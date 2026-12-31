@@ -43,20 +43,29 @@ internal readonly record struct InstallerWindows(bool Consent, nint Window, bool
         return tree;
     }
 
+    internal static bool ConsentPending(IEnumerable<(int Id, int Parent, string Name)> snapshot)
+    {
+        ProcessIdToSessionId((uint)Environment.ProcessId, out uint session);
+        return snapshot.Any(p => string.Equals(p.Name, "consent.exe", StringComparison.OrdinalIgnoreCase)
+            && ProcessIdToSessionId((uint)p.Id, out var owner) && owner == session);
+    }
+
     public static InstallerWindows Inspect(int root, Action<int>? sample = null)
     {
         var snapshot = Processes().ToList();
-        ProcessIdToSessionId((uint)Environment.ProcessId, out uint session);
-        bool consent = snapshot.Any(p => string.Equals(p.Name, "consent.exe", StringComparison.OrdinalIgnoreCase)
-            && ProcessIdToSessionId((uint)p.Id, out var owner) && owner == session);
+        bool consent = ConsentPending(snapshot);
         if (root <= 0) return new(consent, 0, false);
         var tree = InstallerTree(root, snapshot, sample);
+        return InspectTree(tree, consent);
+    }
 
+    internal static InstallerWindows InspectTree(HashSet<int> tree, bool consent)
+    {
         nint found = 0;
         EnumWindows((hwnd, _) =>
         {
             GetWindowThreadProcessId(hwnd, out var pid);
-            if (!tree.Contains((int)pid) || !IsWindowVisible(hwnd) || !IsWindowEnabled(hwnd)
+            if (!tree.Contains((int)pid) || !Presented(hwnd) || !IsWindowEnabled(hwnd)
                 || GetWindowTextLength(hwnd) == 0) return true;
             found = hwnd;
             return false;

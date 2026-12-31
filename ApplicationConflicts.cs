@@ -9,7 +9,7 @@ internal static partial class RunningApplications
 {
     internal sealed record ProcessInfo(int Id, int Parent, long Started, string Path);
 
-    static IEnumerable<ProcessInfo> SessionProcesses(int ignoreRoot)
+    internal static IEnumerable<ProcessInfo> SessionProcesses(int ignoreRoot)
     {
         var buffer = new StringBuilder(32768);
         var snapshot = InstallerWindows.Processes().ToList();

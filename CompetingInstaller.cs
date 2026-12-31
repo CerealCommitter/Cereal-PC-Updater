@@ -1,0 +1,112 @@
+using System.IO;
+using System.Text.RegularExpressions;
+using ProcessInfo = ComputerUpdater.RunningApplications.ProcessInfo;
+
+namespace ComputerUpdater;
+
+// Look for live setup processes, including ones left behind after Stop waiting.
+// A WinGet process alone might just be listing packages or downloading a file.
+internal sealed record CompetingInstaller(ProcessInfo Setup, int? WinGetId, string Product, bool CanReveal = false)
+{
+    internal string Heading => WinGetId == null ? "Earlier installer detected" :
+        Product == "" ? "Waiting for another installer" : $"Waiting for {Product} installer to finish";
+    internal string Detail => $"{Path.GetFileName(Setup.Path)} (PID {Setup.Id}) started at " +
+        $"{DateTime.FromFileTime(Setup.Started):t}" + (WinGetId is int id ? $" under WinGet (PID {id})." : ".");
+    internal string Hint => $"Another setup may be delaying this update. {Detail} " +
+        (CanReveal ? "Check its window for prompts." : "No installer window is available.");
+
+    static bool IsWinGet(ProcessInfo p) => Path.GetFileName(p.Path).Equals("winget.exe", StringComparison.OrdinalIgnoreCase);
+
+    internal static IEnumerable<CompetingInstaller> Find(Dictionary<int, ProcessInfo> processes)
+    {
+        var cache = Path.Combine(Path.GetTempPath(), "WinGet");
+        foreach (var p in processes.Values)
+        {
+            var file = Path.GetFileName(p.Path);
+            if (!file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+                file.ToLowerInvariant() is "conhost.exe" or "openconsole.exe" or "winget.exe" or "consent.exe") continue;
+            bool child = processes.TryGetValue(p.Parent, out var parent) && parent.Started <= p.Started && IsWinGet(parent);
+            // Recognize a detached bootstrapper only in the user's WinGet package cache.
+            var folder = Path.GetDirectoryName(p.Path);
+            var package = Path.GetFileName(folder) ?? "";
+            bool cached = (string.Equals(Path.GetDirectoryName(folder), cache, StringComparison.OrdinalIgnoreCase) ||
+                child && string.Equals(Path.GetFileName(Path.GetDirectoryName(folder)), "WinGet", StringComparison.OrdinalIgnoreCase)) &&
+                Regex.IsMatch(package, @"^[a-zA-Z0-9_-]+\.[a-zA-Z0-9_.-]+\.\d");
+            if (!child && !cached) continue;
+            bool git = Regex.IsMatch(file, @"^Git-\d[\d.]*-(?:32-bit|64-bit|arm64)\.exe$", RegexOptions.IgnoreCase);
+            bool msi = file.Equals("msiexec.exe", StringComparison.OrdinalIgnoreCase);
+            if (!cached && !git && !msi && !Regex.IsMatch(file, "setup|install", RegexOptions.IgnoreCase)) continue;
+            string product = git ? "Git" : msi ? "MSI" : "";
+            if (product == "" && cached)
+            {
+                var match = Regex.Match(package, @"^[a-zA-Z0-9_-]+\.([a-zA-Z][a-zA-Z0-9_-]{0,19})\.\d");
+                if (match.Success) product = match.Groups[1].Value;
+            }
+            yield return new(p, child ? p.Parent : null, product);
+        }
+    }
+
+    // Only follow live, time-ordered parent links. Never reuse a saved HWND or
+    // reveal a process based on a PID cached before the user clicked the button.
+    internal static HashSet<int> WindowOwners(ProcessInfo setup, Dictionary<int, ProcessInfo> processes)
+    {
+        if (!processes.TryGetValue(setup.Id, out var live) || live != setup) return [];
+        return InstallerWindows.Tree(setup.Id, processes.Values.Where(p =>
+            processes.TryGetValue(p.Parent, out var parent) && p.Started >= parent.Started &&
+            Path.GetFileName(p.Path).ToLowerInvariant() is not ("conhost.exe" or "openconsole.exe" or "consent.exe"))
+            .Select(p => (p.Id, p.Parent)));
+    }
+
+    static InstallerWindows Windows(ProcessInfo setup, Dictionary<int, ProcessInfo> processes) =>
+        InstallerWindows.InspectTree(WindowOwners(setup, processes), InstallerWindows.ConsentPending(InstallerWindows.Processes()));
+
+    internal static CompetingInstaller? Check(int ignoreRoot)
+    {
+        var processes = RunningApplications.SessionProcesses(ignoreRoot).ToDictionary(p => p.Id);
+        if (Find(processes).OrderBy(x => x.WinGetId == null).ThenBy(x => x.Setup.Started).FirstOrDefault() is not { } other) return null;
+        var windows = Windows(other.Setup, processes);
+        return other with { CanReveal = windows.Window != 0 && !windows.Consent };
+    }
+
+    internal bool Reveal()
+    {
+        var processes = RunningApplications.SessionProcesses(0).ToDictionary(p => p.Id);
+        var windows = Windows(Setup, processes);
+        return !windows.Consent && windows.Reveal();
+    }
+}
+
+// One probe at a time. Discard an outstanding result on a stage or worker
+// change, including when the helper switches to the actual WinGet PID.
+internal sealed class InstallerCheck
+{
+    int root;
+    TimeSpan next;
+    Task<CompetingInstaller?>? pending;
+    CompetingInstaller? latest;
+
+    internal CompetingInstaller? Sample(int pid, TimeSpan now, bool waiting)
+    {
+        if (!waiting || pid <= 0 || pid != root)
+        {
+            root = 0;
+            latest = null;
+            if (pending is { IsCompleted: false }) return null;
+            pending = null;
+            if (!waiting || pid <= 0) return null;
+            root = pid;
+            next = now + TimeSpan.FromSeconds(2);
+        }
+        if (pending is { IsCompleted: true })
+        {
+            latest = pending.IsCompletedSuccessfully ? pending.Result : null;
+            pending = null;
+        }
+        if (pending == null && now >= next)
+        {
+            next = now + TimeSpan.FromSeconds(3);
+            pending = Task.Run(() => CompetingInstaller.Check(pid));
+        }
+        return latest;
+    }
+}
