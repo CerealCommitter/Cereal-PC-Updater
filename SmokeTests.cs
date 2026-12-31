@@ -503,6 +503,17 @@ public partial class MainWindow
         Query.Text = "__No_Matches_For_This_Search__";
         Check(visible.Count == 0, "Search");
         Query.Clear();
+        var progressRow = new UpdateProgressRow(new StackPanel(), "Fixture");
+        bool News(string phase, bool attention = true)
+        {
+            var state = new SteamProgressState(phase, "", Attention: attention);
+            bool news = progressRow.News(state);
+            progressRow.Display(state.Phase, state.Detail, state.Fraction, state.Done, state.Attention, state.Issue);
+            return news;
+        }
+        Check(News("Paused") && !News("Paused") && News("Needs attention") && !News("Needs attention") &&
+            !News("Checking Steam") && !News("Needs attention") && !News("Checking Steam", false) && !News("Needs attention") && News("Steam closed") &&
+            !News("Downloading", false) && News("Needs attention"), "Steam problems are reported once");
         var driver = new Entry { Group = "Drivers", Name = "NVIDIA - Display - 32.0.16.2205", Current = "32.0.16.2101", Target = "32.0.16.2205", UpdateId = "fixture" };
         items.Add(driver);
         foreach (var number in new[] { "621.01", "622.05", "32.0.16.2101" })

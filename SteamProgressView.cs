@@ -26,7 +26,7 @@ public partial class MainWindow
         internal bool Attention { get; private set; }
         internal string Issue { get; private set; } = "";
         // A failure after a pause is news, even though the row already asked for attention.
-        internal bool News(SteamProgressState state) => state.Attention && !Attention || state.Issue && state.Phase != Issue;
+        internal bool News(SteamProgressState state) => state.Issue ? state.Phase != Issue : state.Attention && !Attention;
         internal bool Done { get; private set; }
 
         internal UpdateProgressRow(Panel container, string title)
@@ -64,7 +64,8 @@ public partial class MainWindow
         internal void Display(string phase, string message, double? fraction = null, bool done = false, bool attention = false, bool issue = false)
         {
             Done = done;
-            Issue = issue ? phase : "";
+            // A manifest that can't be read for a moment doesn't make the same failure news again.
+            if (issue || phase != "Checking Steam") Issue = issue ? phase : "";
             Attention = attention;
             var color = done ? "#087467" : attention ? "#A45209" : "#5346E6";
             stage.Foreground = meter.Foreground = ColorOf(color);
