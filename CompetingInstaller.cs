@@ -40,19 +40,17 @@ internal sealed record CompetingInstaller(ProcessInfo Setup, int? WinGetId, stri
             // Recognize a detached bootstrapper only in the user's WinGet package cache.
             var folder = Path.GetDirectoryName(p.Path);
             var package = Path.GetFileName(folder) ?? "";
-            bool cached = (string.Equals(Path.GetDirectoryName(folder), cache, StringComparison.OrdinalIgnoreCase) ||
-                child && string.Equals(Path.GetFileName(Path.GetDirectoryName(folder)), "WinGet", StringComparison.OrdinalIgnoreCase)) &&
-                Regex.IsMatch(package, @"^[a-zA-Z0-9_+-]+\.[a-zA-Z0-9_.+-]+\.\d");
-            if (!child && !cached) continue;
+            var parentFolder = Path.GetDirectoryName(folder);
+            bool inCache = string.Equals(parentFolder, cache, StringComparison.OrdinalIgnoreCase) ||
+                child && string.Equals(Path.GetFileName(parentFolder), "WinGet", StringComparison.OrdinalIgnoreCase);
+            var match = inCache ? Regex.Match(package, @"^[a-zA-Z0-9_+-]+\.([a-zA-Z0-9_.+-]+?)\.\d") : Match.Empty;
+            if (!child && !match.Success) continue;
             bool git = Regex.IsMatch(file, @"^Git-\d[\d.]*-(?:32-bit|64-bit|arm64)\.exe$", RegexOptions.IgnoreCase);
             bool msi = file.Equals("msiexec.exe", StringComparison.OrdinalIgnoreCase);
-            if (!cached && !git && !msi && !Regex.IsMatch(file, "setup|install", RegexOptions.IgnoreCase)) continue;
+            if (!match.Success && !git && !msi && !Regex.IsMatch(file,
+                @"setup|install|^unins\d*\.exe$|^7z\d+(-[a-z0-9]+)?\.exe$|^vlc-\d[\d.]*-win(32|64)\.exe$", RegexOptions.IgnoreCase)) continue;
             string product = git ? "Git" : msi ? "MSI" : "";
-            if (product == "" && cached)
-            {
-                var match = Regex.Match(package, @"^[a-zA-Z0-9_+-]+\.([a-zA-Z][a-zA-Z0-9_+-]{0,19})\.\d");
-                if (match.Success) product = match.Groups[1].Value;
-            }
+            if (product == "" && match.Success && match.Groups[1].Length <= 20) product = match.Groups[1].Value;
             yield return new(p, child ? p.Parent : null, product);
         }
     }
@@ -89,6 +87,15 @@ internal sealed record CompetingInstaller(ProcessInfo Setup, int? WinGetId, stri
             InstallerWindows.InspectTree(WindowOwners(setup, processes), consent).Window != 0);
     }
 
+    internal static Task<CompetingInstaller?> Probe(int ignoreRoot)
+    {
+        var task = Task.Run(() => Check(ignoreRoot));
+        // A timeout, stage change or finished update can outlive the UI task
+        // that would otherwise observe this optional probe's exception.
+        _ = task.ContinueWith(t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+        return task;
+    }
+
     internal bool Reveal()
     {
         var processes = RunningApplications.SessionProcesses(0).ToDictionary(p => p.Id);
@@ -102,6 +109,7 @@ internal sealed record CompetingInstaller(ProcessInfo Setup, int? WinGetId, stri
 // change, including when the helper switches to the actual WinGet PID.
 internal sealed class InstallerCheck
 {
+    internal Func<int, Task<CompetingInstaller?>> Probe { get; init; } = CompetingInstaller.Probe;
     int root;
     TimeSpan next;
     Task<CompetingInstaller?>? pending;
@@ -127,7 +135,7 @@ internal sealed class InstallerCheck
         if (pending == null && now >= next)
         {
             next = now + TimeSpan.FromSeconds(3);
-            pending = Task.Run(() => CompetingInstaller.Check(pid));
+            pending = Probe(pid);
         }
         return latest;
     }

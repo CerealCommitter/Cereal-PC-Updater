@@ -650,26 +650,10 @@ public partial class MainWindow : Window
                 if (skip.IsCancellationRequested || !IsLoaded) return;
             }
             batch = batch.OrderByDescending(x => x.NeedsAdmin).ThenBy(x => x.UpdateId != "").ToList();
-            if (!capture && batch.Any(x => x.Package != "" && x.UpdateId == ""))
+            if (!capture && NeedsInstallerCheck(batch))
             {
                 Status("Checking for active installers", "Looking for earlier WinGet installations…", "Checking…", true);
-                try
-                {
-                    while (await Task.Run(() => CompetingInstaller.Check(0)).WaitAsync(TimeSpan.FromSeconds(3)) is { } other)
-                    {
-                        if (!IsLoaded) return;
-                        Note("Active installer • " + other.Detail);
-                        var choice = InstallerWarning(other);
-                        if (choice == InstallerChoice.Cancel) return;
-                        if (choice == InstallerChoice.Continue) break;
-                    }
-                }
-                catch (Exception ex) when (ex is TimeoutException or IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
-                {
-                    Note("Couldn’t check for active installers. Check for unfinished updates before continuing.", true);
-                    if (!IsLoaded || !Dialog("Installer check unavailable", PanelText(
-                        "Check for unfinished installations before continuing. Another installer may delay your updates."), "Continue")) return;
-                }
+                try { if (!await CheckActiveInstallers(() => CompetingInstaller.Probe(0))) return; }
                 finally { if (IsLoaded) ShowSummary(); }
                 if (!IsLoaded) return;
             }
@@ -692,6 +676,30 @@ public partial class MainWindow : Window
 
     enum InstallerChoice { Cancel, Recheck, Continue }
 
+    static bool NeedsInstallerCheck(List<Entry> batch) => batch.Any(x => x.Package != "" && x.UpdateId == "" &&
+        (batch.Count == 1 || x.InstallScope is "machine" or "user"));
+
+    async Task<bool> CheckActiveInstallers(Func<Task<CompetingInstaller?>> probe)
+    {
+        while (IsLoaded)
+        {
+            CompetingInstaller? other;
+            try { other = await probe().WaitAsync(TimeSpan.FromSeconds(3)); }
+            catch (Exception ex) when (ex is TimeoutException or IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+            {
+                Note("Couldn’t check for active installers. Check for unfinished updates before continuing.", true);
+                return IsLoaded && Dialog("Installer check unavailable", PanelText(
+                    "Check for unfinished installations before continuing. Another installer may delay your updates."), "Continue");
+            }
+            if (!IsLoaded) return false;
+            if (other == null) return true;
+            Note("Active installer • " + other.Detail);
+            var choice = InstallerWarning(other);
+            if (choice != InstallerChoice.Recheck) return choice == InstallerChoice.Continue;
+        }
+        return false;
+    }
+
     InstallerChoice InstallerWarning(CompetingInstaller other)
     {
         var body = new StackPanel();
@@ -702,11 +710,15 @@ public partial class MainWindow : Window
         var hint = PanelText(other.CanReveal ? "" : "No installer window is available. Setup may be running silently.");
         if (other.CanReveal)
         {
+            hint.Visibility = Visibility.Collapsed;
             var show = Btn("Show installer", () =>
             {
-                if (!other.Reveal()) hint.Text = "Use Alt+Tab to look for the installer, or check again if it has finished.";
+                if (other.Reveal()) { hint.Visibility = Visibility.Collapsed; return; }
+                hint.Text = "Use Alt+Tab or the taskbar to look for the installer, or check again if it has finished.";
+                hint.Visibility = Visibility.Visible;
             });
             show.HorizontalAlignment = HorizontalAlignment.Left;
+            show.Margin = new Thickness(0, 0, 0, 10);
             body.Children.Add(show);
         }
         body.Children.Add(hint);

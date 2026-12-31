@@ -76,8 +76,9 @@ internal readonly record struct InstallerWindows(bool Consent, nint Window, bool
     public bool Reveal()
     {
         if (Window == 0) return false;
-        if (Minimized) ShowWindowAsync(Window, 9); // SW_RESTORE
-        if (SetForegroundWindow(Window)) return true;
+        // An elevated setup can refuse SW_RESTORE. Keep the manual switch hint
+        // even if Windows would accept a foreground request for its icon.
+        if ((!Minimized || ShowWindowAsync(Window, 9)) && SetForegroundWindow(Window)) return true;
         Flash(Window);
         return false;
     }
