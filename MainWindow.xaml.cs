@@ -625,7 +625,8 @@ public partial class MainWindow : Window
         retryFrom?.Hide();
         try
         {
-            if (!capture && batch.Count > 1 && batch.Any(x => x.UpdateId == ""))
+            bool photoOnly = batch.Count == 1 && InstallerCompatibility.PhotoCraft(batch[0]);
+            if (!capture && (batch.Count > 1 || photoOnly) && batch.Any(x => x.UpdateId == ""))
             {
                 using var skip = new CancellationTokenSource();
                 skipScopes = skip;
@@ -648,6 +649,11 @@ public partial class MainWindow : Window
                 }
                 finally { skipScopes = null; if (IsLoaded) ShowSummary(); }
                 if (skip.IsCancellationRequested || !IsLoaded) return;
+                if (photoOnly && batch[0].InstallScope != "machine")
+                {
+                    Dialog("Check PhotoCraft installation", PanelText("WinGet couldn’t confirm an all-users installation. Scan again or use PhotoCraft’s installer with its existing installation scope."));
+                    return;
+                }
             }
             batch = batch.OrderByDescending(x => x.NeedsAdmin).ThenBy(x => x.UpdateId != "").ToList();
             if (!capture && NeedsInstallerCheck(batch))
@@ -740,6 +746,7 @@ public partial class MainWindow : Window
         string caution = "Save your work first. Installers may close apps, require a restart or need a new license." +
             (lastResults == null ? "" : "\nStarting this update will replace the previous results window. Its summary stays in Activity.");
         static string DescriptionOf(Entry x) => $"{x.Name}{(x.Optional ? "   •   Optional" : "")}   •   {x.Installed} → {x.VersionText(x.Target)}\n{(x.Package != "" ? x.Package : x.Source.Split('\n')[0])}" +
+            (InstallerCompatibility.PhotoCraft(x) && x.InstallScope == "machine" ? "\nKeep PhotoCraft installed for everyone on this PC." : "") +
             (RunningApplications.NoLocation(x) ? "\n" + RunningApplications.Unchecked : "");
         if (batch.Count == 1)
             return Dialog("Confirm updates", PanelText(caution + "\n\n" + DescriptionOf(batch[0]) +
@@ -787,7 +794,7 @@ public partial class MainWindow : Window
             body.Children.Add(defer);
             body.Children.Add(PanelText("Check skipped apps again at the end and update them if closed. Uncheck to decide for each running app."));
         }
-        foreach (var group in batch.GroupBy(x => x.NeedsAdmin ? "Administrator" : x.InstallScope == "user" ? "Your account" : "Will be skipped"))
+        foreach (var group in batch.GroupBy(x => x.NeedsAdmin ? "Administrator" : x.InstallScope == "user" && !InstallerCompatibility.PhotoCraft(x) ? "Your account" : "Will be skipped"))
         {
             bool eligible = group.Key != "Will be skipped";
             var all = new CheckBox
@@ -978,9 +985,14 @@ public partial class MainWindow : Window
                 catch (Exception ex)
                 {
                     if (!dispatched && session != null) await session.Skip(entry);
-                    var explanation = ex is BatchInstallException helper ? helper.Explanation :
+                    bool nativeWsl = dispatched && install == Scanner.UpdateWsl;
+                    var explanation = nativeWsl ? "WSL’s update command failed. Run wsl --version in Windows Terminal to check the installed release. See Activity for details." :
+                        ex is BatchInstallException helper ? helper.Explanation :
                         await Task.Run(() => UpdateErrors.Explain(entry, ex.Message));
-                    view.Problem(entry, "Failed", explanation, retryable: true);
+                    bool incompatible = nativeWsl || dispatched && entry.Package != "" && entry.UpdateId == "" &&
+                        UpdateErrors.NeedsManualReview(ex.Message);
+                    if (incompatible) InstallerCompatibility.Manual(entry, explanation);
+                    view.Problem(entry, "Failed", explanation, retryable: !incompatible);
                     Note($"Failed • {entry.Name} • {explanation}\n{ex.Message}", true);
                 }
                 await view.Decision;
@@ -1262,6 +1274,27 @@ public partial class MainWindow : Window
     }
     void OpenArticle(object sender, RoutedEventArgs e) => Open(((Entry)((Button)sender).DataContext).Help);
     void Details(object sender, RoutedEventArgs e) => Show((Entry)((Button)sender).DataContext);
+    async void UpdateWithWsl(Entry item)
+    {
+        if (busy || capture || !items.Contains(item) || item.Package != "Microsoft.WSL" || item.UpdateId != "" ||
+            item.AwaitingCheck || (!item.Ready && item.ManualVersion == "")) return;
+        if (!Dialog("Update with WSL", PanelText(
+            "Save your Linux and Docker work first. Windows will run wsl.exe --update for the latest WSL release. " +
+            "The version may differ from WinGet’s offer. Windows may request approval. This does not update packages inside your Linux distributions."),
+            "Update with WSL")) return;
+        Status("Checking for active installers", "Looking for earlier WinGet installations…", "Checking…", true);
+        try { if (!await CheckActiveInstallers(() => CompetingInstaller.Probe(0))) return; }
+        finally { if (IsLoaded) ShowSummary(); }
+        if (!IsLoaded) return;
+        if (item.ManualVersion != "")
+        {
+            item.Target = item.ManualVersion;
+            item.ManualVersion = "";
+        }
+        item.InstallScope = "";
+        await RunUpdates([item], Scanner.UpdateWsl, Scanner.Catalog);
+    }
+
     void Show(Entry x)
     {
         var panel = new StackPanel();
@@ -1284,7 +1317,20 @@ public partial class MainWindow : Window
         if (x.Group is "Windows" or "Drivers" or "Hardware") panel.Children.Add(Btn("Open Windows Update", () => Open("ms-settings:windowsupdate")));
         bool canInstall = x.Ready && !busy;
         bool canRequest = !busy && GameUpdates.Eligible(x);
-        if (!Dialog("Item details", panel, canInstall ? "Update" : canRequest ? x.GameButton : null)) return;
+        if (InstallerCompatibility.Instructions(x.Package) is { } url)
+            panel.Children.Add(Btn("Publisher instructions", () => Open(url)));
+        bool useWsl = false;
+        if (!busy && !x.AwaitingCheck && x.Package == "Microsoft.WSL" && (canInstall || x.ManualVersion != ""))
+            panel.Children.Add(Btn("Update with WSL", () =>
+            {
+                useWsl = true;
+                Window.GetWindow(panel).DialogResult = false;
+            }));
+        if (!Dialog("Item details", panel, canInstall ? "Update" : canRequest ? x.GameButton : null))
+        {
+            if (useWsl) UpdateWithWsl(x);
+            return;
+        }
         if (canRequest) UpdateGame(x);
         else if (canInstall) Apply([x]);
     }

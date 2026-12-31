@@ -426,6 +426,7 @@ public partial class MainWindow
         Check(!UpdateErrors.Describe(sample, "Installer failed with exit code: 5", "").Contains("denied") &&
             UpdateErrors.Describe(sample, "Installer failed with exit code: 5", "Access is denied").Contains("denied"),
             "Ambiguous installer exit codes require supporting evidence");
+        await CompatibilityTests();
         bool wrapped = false;
         foreach (var (buttonText, expected) in new[] { ("Skip and continue", RunningChoice.Skip),
             ("Cancel remaining updates", RunningChoice.Cancel), ("Close and update", RunningChoice.Close),

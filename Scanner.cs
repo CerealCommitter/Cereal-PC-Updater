@@ -53,6 +53,7 @@ public sealed class Entry : System.ComponentModel.INotifyPropertyChanged
     public string Icon { get; set; } = "";
     public string Package { get; set; } = "";
     public string Target { get; set; } = "";
+    internal string ManualVersion { get; set; } = "";
     public string PublisherVersion { get; set; } = "";
     public string UpdateId { get; set; } = "";
     // Offered by Windows as an optional update. It installs only when picked individually.
@@ -100,7 +101,7 @@ public sealed class Entry : System.ComponentModel.INotifyPropertyChanged
     public string VersionText(string version) => version.Length == 0 ? "—" : Store == "Steam" ? "Build " + version : Nvidia.DriverNumber(this, version) ?? version;
     public bool Chosen { get; set; }
     public string Installed => (AwaitingCheck && Current != "" ? "Last known " : "") + VersionText(Current);
-    public string Latest => AwaitingCheck ? Nvidia.DriverNumber(this, Target) ?? Target : EpicUpgradeOffered ? "EGLv2" : Ready && (ClientRelease == null || PublisherVersion == "") ? VersionText(Target) : ClientRelease?.Version ??
+    public string Latest => ManualVersion != "" ? ManualVersion : AwaitingCheck ? Nvidia.DriverNumber(this, Target) ?? Target : EpicUpgradeOffered ? "EGLv2" : Ready && (ClientRelease == null || PublisherVersion == "") ? VersionText(Target) : ClientRelease?.Version ??
         (Store == "Steam" && LauncherUpdate && PublisherVersion == "" ? "Not reported" : VersionText(PublisherVersion));
     public string Subtitle => DownloadProgress != "" ? $"Steam  ·  {DownloadProgress}" : Policy != "" ? Store + "  ·  " + Policy : string.IsNullOrWhiteSpace(Maker) ? Group : Maker;
     public string Glyph => Group switch { "Games" => "\uE7FC", "Windows" => "\uE950", "Hardware" => "\uE7F4", "Drivers" => "\uE950", _ => "\uECAA" };
@@ -138,7 +139,7 @@ public sealed class Entry : System.ComponentModel.INotifyPropertyChanged
 static class Scanner
 {
     static readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(15) };
-    static string Winget => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Microsoft\WindowsApps\winget.exe");
+    internal static string Winget => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Microsoft\WindowsApps\winget.exe");
     internal static string IconPath(string value) =>
         Regex.Replace(Environment.ExpandEnvironmentVariables(value).Trim().Trim('"'), @",\s*-?\d+\s*$", "").Trim('"', ' ');
 
@@ -241,7 +242,7 @@ static class Scanner
         AssignScopes(batch, await machine, await user);
     }
 
-    public static async Task<bool> Install(Entry e, InstallProgress progress, string? executable = null)
+    internal static ProcessStartInfo UpgradeCommand(Entry e, string? executable = null)
     {
         if (!e.Ready || e.Package == "") throw new InvalidOperationException("Not an automatic application update.");
         var info = new ProcessStartInfo(executable ?? Winget)
@@ -259,6 +260,23 @@ static class Scanner
             info.ArgumentList.Add("--scope");
             info.ArgumentList.Add(e.InstallScope);
         }
+        if (InstallerCompatibility.PhotoCraft(e))
+        {
+            if (e.InstallScope != "machine")
+                throw new BatchSkippedException("Couldn’t confirm an all-users PhotoCraft installation. Scan again before updating.");
+            // This dual-purpose MSI defaults to the current user. --scope
+            // filters WinGet's matches but doesn't set the MSI property.
+            info.ArgumentList.Add("--installer-type");
+            info.ArgumentList.Add("wix");
+            info.ArgumentList.Add("--custom");
+            info.ArgumentList.Add("ALLUSERS=1");
+        }
+        return info;
+    }
+
+    public static async Task<bool> Install(Entry e, InstallProgress progress, string? executable = null)
+    {
+        var info = UpgradeCommand(e, executable);
         using var process = Process.Start(info)!;
         progress.ProcessId = process.Id;
         using var done = new CancellationTokenSource();
@@ -269,6 +287,29 @@ static class Scanner
         done.CancelAfter(TimeSpan.FromSeconds(1));
         var messages = await Task.WhenAll(output, error);
         return InstallResult(process.ExitCode, string.Join(" ", messages).Trim().TakeLastText(3000));
+    }
+
+    internal static ProcessStartInfo WslCommand(Entry item)
+    {
+        if (item.Package != "Microsoft.WSL" || item.UpdateId != "" || !item.Ready)
+            throw new InvalidOperationException("This is not a WSL update.");
+        return new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "wsl.exe"))
+        {
+            UseShellExecute = false,
+            WorkingDirectory = Environment.SystemDirectory,
+            ArgumentList = { "--update" }
+        };
+    }
+
+    internal static async Task<bool> UpdateWsl(Entry item, InstallProgress progress)
+    {
+        progress.Stage = "Updating WSL";
+        using var process = Process.Start(WslCommand(item))!;
+        progress.ProcessId = process.Id;
+        await process.WaitForExitAsync();
+        if (process.ExitCode != 0)
+            throw new InvalidOperationException($"wsl --update exited with code 0x{process.ExitCode:X8}. Run wsl --version to check the installed release.");
+        return false;
     }
 
     internal static bool InstallResult(int code, string detail) => unchecked((uint)code) switch
@@ -455,6 +496,7 @@ static class Scanner
 
     public static async Task<List<string>> Publishers(List<Entry> list)
     {
+        var compatibility = InstallerCompatibility.Check(list);
         var gpu = Nvidia.Check(list);
         var bios = Asrock.Check(list);
         var results = await Task.WhenAll(feeds.Select(async feed =>
@@ -473,13 +515,14 @@ static class Scanner
                 var remote = Version.Parse(version);
                 item.PublisherVersion = version;
                 item.Source += "\nPublisher • " + feed.Url;
-                if (!item.Ready && Version.TryParse(item.Current.TrimStart('v'), out var installed))
+                if (!item.Ready && item.ManualVersion == "" && Version.TryParse(item.Current.TrimStart('v'), out var installed))
                     item.State = remote > installed ? "Review" : "Checked";
                 return null;
             }
             catch (Exception ex) { return feed.Id + " • " + ex.Message; }
         }));
         var errors = results.OfType<string>().ToList();
+        errors.AddRange(await compatibility);
         try { await gpu; } catch (Exception ex) { errors.Add("NVIDIA • " + ex.Message); }
         try { await bios; } catch (Exception ex) { errors.Add("ASRock • " + ex.Message); }
         return errors;
