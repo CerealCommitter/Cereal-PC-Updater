@@ -47,7 +47,7 @@ public partial class MainWindow : Window
         // An installer can change the registration. Without a clear match, leave every copy listed.
         Entry? App(Entry update)
         {
-            var copies = rows.Where(x => x.Group == update.Group && x.Package == update.Package).ToList();
+            var copies = rows.Where(x => x.Group == update.Group && x.Package == update.Package && !update.OtherCopies.Contains(x.Key)).ToList();
             return rows.Find(x => x.Group == update.Group && x.Key != "" && x.Key == update.Key) ??
                 (copies.Where(x => x.Ready && x.Target == update.Target).ToList() is [var offer] ? offer : copies is [var only] ? only : null);
         }
@@ -763,6 +763,8 @@ public partial class MainWindow : Window
         void AwaitRestart(Entry item)
         {
             Scanner.AwaitRestart(item);
+            if (item.UpdateId == "")
+                item.OtherCopies = [.. items.Where(x => x != item && x.Group == item.Group && x.Package == item.Package && x.Key != "").Select(x => x.Key)];
             awaitingRestart.Add(item);
             view.Problem(item, Scanner.RestartRequired, "Restart Windows to finish installing.");
         }
@@ -911,6 +913,9 @@ public partial class MainWindow : Window
             if (patches.Count > 0)
             {
                 var unconfirmed = await VerifyWindows(patches, lifetime.Token);
+                // Windows can ask for the restart a little later.
+                if (!restartReported) restartReported = await KbArticles.Within(RestartCheck(), false, TimeSpan.FromSeconds(5), lifetime.Token);
+                windowsRestart |= restartReported;
                 foreach (var update in patches)
                 {
                     if (unconfirmed.TryGetValue(update, out var reason))

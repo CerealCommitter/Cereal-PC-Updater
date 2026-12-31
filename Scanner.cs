@@ -48,6 +48,8 @@ public sealed class Entry : System.ComponentModel.INotifyPropertyChanged
     public string Maker { get; set; } = "";
     public string Key { get; set; } = "";
     public string Help { get; set; } = "";
+    // Registrations of the same package that were already there when this app was updated.
+    internal string[] OtherCopies = [];
     public string Icon { get; set; } = "";
     public string Package { get; set; } = "";
     public string Target { get; set; } = "";

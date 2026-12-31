@@ -456,6 +456,21 @@ public partial class MainWindow
                 windowsRetries = [TimeSpan.Zero, TimeSpan.Zero];
                 Check(await Confirm(false, Listed) is (false, 3, _) && items is [{ State: "Review" }] && awaitingRestart.Count == 0, "An app's restart doesn't explain a listed Windows update");
                 windowsRestart = false;
+                int reads = 0;
+                restartPending = () => ++reads > 1;
+                Check(await Confirm(false, Listed) is (false, 3, _) && reads == 2 && windowsRestart && items is [{ State: Scanner.RestartRequired }], "Windows can ask for a restart late");
+                restartPending = () => false;
+                windowsRestart = false;
+                awaitingRestart.Clear();
+                Entry asks = new() { Group = "Windows", Name = "Asks for a restart", UpdateId = "p.1", Target = "KB6", State = "Update", Source = "Windows Update" },
+                    listedToo = new() { Group = "Windows", Name = "Still listed", UpdateId = "q.1", Target = "KB7", State = "Update", Source = "Windows Update" };
+                items = [asks, listedToo];
+                searchWindows = filter => filter == "" ? [new() { UpdateId = "q.1" }] : [];
+                await RunUpdates([asks, listedToo], (x, _) => Task.FromResult(x == asks), () => Task.FromResult(catalog));
+                lastResults!.Window.Close();
+                Check(awaitingRestart.SequenceEqual([asks, listedToo]) && listedToo.State == Scanner.RestartRequired, "A listed update waits for the restart another update asked for");
+                awaitingRestart.Clear();
+                windowsRestart = false;
                 // A check from before the installation is still running. Its answer is out of date.
                 var oldCheck = new TaskCompletionSource<bool>();
                 restartCheck = oldCheck.Task;
@@ -630,6 +645,16 @@ public partial class MainWindow
                 items = [updated, Copy("new-key")];
                 KeepRestarts(items);
                 Check(items.SequenceEqual([updated, restartApp]), "Another copy of the app stays listed");
+                // WinGet can move the offer to the other copy once the first one is updated.
+                Entry first = Copy("first"), other = Copy("other");
+                items = [first, other];
+                await RunUpdates([first], (_, _) => Task.FromResult(true), () => Task.FromResult(catalog));
+                lastResults!.Window.Close();
+                awaitingRestart.Remove(first);
+                (awaitingRestart[0], updated.Key) = (first, "first-new");
+                items = [updated, other];
+                KeepRestarts(items);
+                Check(items.SequenceEqual([other, first]), "Another copy keeps its own offer");
                 // Apps that WinGet lists without a registry entry have no key.
                 var unkeyed = Copy("");
                 (updated.Key, awaitingRestart[0]) = ("", unkeyed);
