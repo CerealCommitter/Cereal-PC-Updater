@@ -619,9 +619,19 @@ public partial class MainWindow
                 ShowSummary();
                 Check(visible.SequenceEqual([standard]) && TabLabels()[1].EndsWith("  1"), "The Automatic tab leaves optional updates out");
                 tab = 0;
+                var driver = new Entry { Group = "Drivers", Name = "Sample driver", UpdateId = "e.1", Target = "2.0", State = "Update" };
+                var unconfirmed = new Entry { Group = "Windows", Name = "Unconfirmed patch", UpdateId = "f.1", Target = "KB5", State = "Update" };
+                Scanner.Unconfirmed(unconfirmed, "Unconfirmed.");
+                items = [choice, standard, driver, unconfirmed, new() { Group = "Applications", Name = "Sample app", Package = "Sample.App", Target = "2.0" }, new() { Group = "Windows", Name = "KB1", Current = "KB1" }];
+                tab = WindowsTab;
+                ShowSummary();
+                Check(visible.ToHashSet().SetEquals([choice, standard, driver]) && TabLabels()[WindowsTab] == "Windows  3" && Description.Text.Contains("3 Windows updates") && !Description.Text.Contains("0 game"),
+                    "Overview lists pending Windows updates");
+                captureView("windows-tab.local.png", (FrameworkElement)Content);
+                tab = 0;
                 items = [choice];
                 ShowSummary();
-                Check(!SelectAll.IsEnabled && Equals(Action.Content, "Review items"), "An optional update alone needs review");
+                Check(!SelectAll.IsEnabled && Equals(Action.Content, "View manual items") && TabLabels()[2] == "Manual  1" && Description.Text.Contains("1 to handle manually"), "An optional update alone is manual");
                 choice.Chosen = true;
                 Selection();
                 Check(SelectAll is { IsEnabled: true, IsChecked: true } && Selected.IsEnabled && Equals(Selected.Content, "Update selected (1)"), "A ticked optional update can be cleared");

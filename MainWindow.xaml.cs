@@ -15,7 +15,9 @@ public partial class MainWindow : Window
     readonly List<string> log = [];
     readonly string[] groups = ["Overview", "Applications", "Drivers", "Windows", "Hardware", "Games"];
     readonly string[] symbols = ["\uE80F", "\uECAA", "\uE950", "\uE8A9", "\uE7F4", "\uE7FC"];
-    const int LauncherTab = 3, GameUpdatesTab = 4;
+    const int WindowsTab = 3, LauncherTab = 4, GameUpdatesTab = 5;
+    // Patches, optional updates and drivers offered by Windows Update.
+    static bool IsWindowsUpdate(Entry e) => e.Ready && e.UpdateId != "";
     bool OverviewStoreTab => group == 0 && tab is LauncherTab or GameUpdatesTab;
     bool GamesView => groups[group] == "Games";
     LegendaryConnection? legendary;
@@ -268,9 +270,10 @@ public partial class MainWindow : Window
     {
         var category = items.Where(InGroup).ToList();
         int available = GamesView ? category.Count(IsGameUpdate) : category.Count(x => x.Automatic);
-        var labels = new List<string> { GamesView ? "All games" : "All items", (GamesView ? "Updates" : "Automatic") + $"  {available}", $"Review  {category.Count(x => x.NeedsReview)}" };
+        var labels = new List<string> { GamesView ? "All games" : "All items", (GamesView ? "Updates" : "Automatic") + $"  {available}", (GamesView ? "Review" : "Manual") + $"  {category.Count(x => x.NeedsReview)}" };
         if (group == 0)
         {
+            labels.Add($"Windows  {category.Count(IsWindowsUpdate)}");
             labels.Add($"Launchers  {category.Count(IsLauncherUpdate)}");
             labels.Add($"Games  {category.Count(IsGameUpdate)}");
         }
@@ -285,6 +288,7 @@ public partial class MainWindow : Window
         {
             1 => GamesView ? IsGameUpdate(x) : x.Automatic,
             2 => x.NeedsReview,
+            WindowsTab when group == 0 => IsWindowsUpdate(x),
             LauncherTab => IsLauncherUpdate(x),
             GameUpdatesTab => IsGameUpdate(x),
             _ => true
@@ -300,6 +304,7 @@ public partial class MainWindow : Window
         }
         else Table.ItemsSource = visible = new(matches);
         Empty.Text = visible.Count > 0 ? "" : busy ? "Scanning…" : Query.Text != "" ? "No matching items" :
+            group == 0 && tab == WindowsTab ? "No pending Windows updates" :
             tab == LauncherTab ? "No pending launcher updates" :
             tab == GameUpdatesTab || (GamesView && tab == 1) ? "No pending game updates" : "No matching items";
         Selection();
@@ -443,7 +448,8 @@ public partial class MainWindow : Window
         int games = items.Count(IsGameUpdate), launchers = items.Count(IsLauncherUpdate);
         bool hasStoreUpdates = games + launchers > 0;
         string shortcut = games > 0 ? "View game updates" : "View launcher updates";
-        string breakdown = UpdateCount(games, "game") + "   •   " + UpdateCount(launchers, "launcher");
+        string breakdown = string.Join("   •   ", new[] { (Count: items.Count(IsWindowsUpdate), Kind: "Windows"), (Count: games, Kind: "game"), (Count: launchers, Kind: "launcher") }
+            .Where(x => x.Count > 0).Select(x => UpdateCount(x.Count, x.Kind)));
         int issues = GamesView ? GameProblemCount : ProblemCount;
         var when = GamesView ? gameTime : pcTime;
         Stamp.Text = (GamesView ? "Library refresh" : "Full scan") +
@@ -453,7 +459,7 @@ public partial class MainWindow : Window
         else
         {
             var scope = group == 0 ? "PC" : groups[group];
-            var detail = $"{review} to review" + (group == 0 ? "   •   " + breakdown : "") +
+            var detail = $"{review} to handle manually" + (group == 0 && breakdown != "" ? "   •   " + breakdown : "") +
                 (issues > 0 ? "   •   Check incomplete" : "");
             if (n > 0)
                 Status($"{n} automatic update{(n == 1 ? "" : "s")}", detail,
@@ -461,7 +467,7 @@ public partial class MainWindow : Window
             else if (group == 0 && hasStoreUpdates)
                 Status("Updates available", breakdown, shortcut, false);
             else Status(issues > 0 ? "Scan incomplete" : "No automatic updates found", detail,
-                review > 0 ? "Review items" : "Scan again", false);
+                review > 0 ? "View manual items" : "Scan again", false);
             if (group == 0 && hasStoreUpdates && n > 0)
             {
                 GameLink.Content = $"{shortcut} ({(games > 0 ? games : launchers)})";
@@ -1021,7 +1027,7 @@ public partial class MainWindow : Window
     void Coverage() => Dialog("Scan coverage", PanelText(
         "Update   •   An installable version was listed by WinGet or Windows Update. Overview covers the whole PC. Category buttons cover that category, including filtered rows. Selected updates can span categories.\n\n" +
         "Checked   •   No newer release was reported by the matched source. This does not guarantee the latest release.\n\n" +
-        "Review   •   A publisher lists a newer build or the installed version is uncertain. Check the app’s own updater. Optional Windows updates are listed here too.\n\n" +
+        "Review   •   A publisher lists a newer build or the installed version is uncertain. Check the app’s own updater. The Manual tab lists these with optional Windows updates.\n\n" +
         "Optional   •   Windows returned this update only when asked for optional ones. Update all leaves it out. Install it from its own row or select it.\n\n" +
         "Inventory   •   Local record only. Windows Update searches the PC for applicable patches, drivers and firmware. Offers appear as separate rows. Check the manufacturer for other BIOS and driver releases.\n\n" +
         "Games   •   Xbox uses the public Microsoft Store listing. Ubisoft Connect uses publisher metadata and downloaded patches. Steam components can have content updates with the same build number. Startup checks the Steam client against Valve’s stable release. Game update flags are local. Open Steam before refreshing. Epic reads classic and EGLv2 installations and recent launcher checks. Legendary can compare unmatched games. Steam Update asks to enable Advanced Steam Integration and queues the selected game. Epic Update only tries the selected game’s launcher button. Update and play may launch the game. PC updates exclude games.\n\n" +
