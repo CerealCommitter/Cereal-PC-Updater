@@ -42,18 +42,20 @@ internal static partial class RunningApplications
     {
         if (item.Group != "Applications" || !item.Ready || item.Package == "" || item.UpdateId != "") return null;
         var icon = LocalPath(Scanner.IconPath(item.Icon));
-        var folder = LocalPath(item.InstallDir);
+        var folder = Path.TrimEndingDirectorySeparator(LocalPath(item.InstallDir));
+        if (folder != "" && !SpecificDirectory(folder)) return null;
         string name = Path.GetFileNameWithoutExtension(icon);
         if (icon.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) &&
-            !SharedImage(name) &&
+            !SharedImage(name) && Path.GetDirectoryName(icon) is { } iconDir &&
+            (folder == "" ? SpecificDirectory(iconDir) : !InstallerDirectory(iconDir)) &&
             (folder == "" ? item.Package.EndsWith("." + name, StringComparison.OrdinalIgnoreCase) ||
                 item.Name.Equals(name, StringComparison.OrdinalIgnoreCase) :
-                icon.StartsWith(Path.TrimEndingDirectorySeparator(folder) + "\\", StringComparison.OrdinalIgnoreCase)) &&
+                icon.StartsWith(folder + "\\", StringComparison.OrdinalIgnoreCase)) &&
             (!Greenshot(item) || name.Equals("Greenshot", StringComparison.OrdinalIgnoreCase)))
             return icon;
 
         // No process-name-only matches. Require the installed directory and a known or exact executable.
-        if (folder == "" || !SpecificDirectory(Path.TrimEndingDirectorySeparator(folder))) return null;
+        if (folder == "") return null;
         var stem = item.Package.Split('.').Last();
         if (item.Package.Equals("Microsoft.VisualStudioCode", StringComparison.OrdinalIgnoreCase)) stem = "Code";
         else if (!Greenshot(item) && !stem.Equals(item.Name, StringComparison.OrdinalIgnoreCase)) return null;

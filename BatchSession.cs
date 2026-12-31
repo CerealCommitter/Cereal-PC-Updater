@@ -150,7 +150,7 @@ internal sealed class BatchSession(List<Entry> batch, bool probe = false) : IDis
             {
                 result = JsonSerializer.Deserialize<Reply>(await Read(server)) ?? throw new IOException("Invalid helper response.");
                 if (result.Reading != null) progress.Receive(result.Reading);
-                if (result.Active) progress.Activity.Active = true;
+                if (result.Active) progress.Activity.Signal();
                 if (result.ProcessId > 0) progress.ProcessId = result.ProcessId;
             } while (result.State == "progress");
         }
@@ -284,11 +284,11 @@ internal sealed class BatchSession(List<Entry> batch, bool probe = false) : IDis
                         var windows = InstallerWindows.Inspect(progress.ProcessId,
                             job.Update == "" ? progress.Activity.Probe(progress.Elapsed.Elapsed) : null);
                         var sample = meter.Sample(progress.Latest, windows) with { Minimized = windows.Minimized };
-                        if (sent != sample || progress.Activity.Active)
+                        var active = progress.Activity.TakeActivity();
+                        if (sent != sample || active)
                         {
-                            try { await Report(new("progress", Reading: sample, ProcessId: progress.ProcessId, Active: progress.Activity.Active)); }
+                            try { await Report(new("progress", Reading: sample, ProcessId: progress.ProcessId, Active: active)); }
                             catch (IOException) { await task; return 1; }
-                            progress.Activity.Active = false;
                             sent = sample;
                         }
                         await Task.WhenAny(task, Task.Delay(200));

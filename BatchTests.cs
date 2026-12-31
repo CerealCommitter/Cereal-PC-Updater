@@ -124,7 +124,8 @@ public partial class MainWindow
         // The probe starts the packaged executable with no elevation and cannot launch installers.
         using var session = new BatchSession(batch, probe: true);
         var progress = new InstallProgress();
-        Check(!await session.Install(editor, progress) && progress.Latest.Fraction == .5 && progress.Activity.Active, "Helper progress and activity");
+        Check(!await session.Install(editor, progress) && progress.Latest.Fraction == .5 &&
+            progress.Activity.TakeActivity() && !progress.Activity.TakeActivity(), "Helper activity is consumed exactly once");
         int pid = session.WorkerId;
         Check(pid > 0, "Missing batch process");
         try { await session.Install(third, progress); throw new Exception("Accepted the wrong package"); }
@@ -207,6 +208,18 @@ public partial class MainWindow
             "An icon can identify a conflict without authorizing closure");
         studio.Icon = @"C:\ProgramData\Package Cache\vendor\LM Studio.exe,0";
         Check(RunningApplications.NoLocation(studio), "Do not infer application folders from installer caches");
+        var cached = App("Editor");
+        foreach (var icon in new[] { @"C:\ProgramData\Package Cache\Vendor\Editor.exe", @"D:\Temp\Editor.exe",
+            @"C:\Apps\Installer\Editor.exe" })
+        {
+            cached.Icon = icon;
+            Check(RunningApplications.Image(cached) == null && RunningApplications.NoLocation(cached),
+                "Even matching executable names cannot authorize an installer cache");
+        }
+        cached.InstallDir = @"C:\Program Files\";
+        cached.Icon = @"C:\Program Files\Editor.exe";
+        Check(RunningApplications.Image(cached) == null && RunningApplications.NoLocation(cached),
+            "Reject a shared folder with a matching icon");
         var browser = App("Browser");
         browser.Icon = @"D:\Portable\Browser\Browser.exe";
         Check(RunningApplications.Conflict(browser, snapshot: [new(6, 0, 1, @"D:\Portable\Browser\helper.exe")]) != null,
@@ -229,7 +242,7 @@ public partial class MainWindow
         Check(!consoleOnly.Describe(stalled, TimeSpan.FromSeconds(100), false).Alert, "WinGet console alone cannot trigger a stall");
         processTree.Add((4, 2, "OPENCONSOLE.EXE"));
         InstallerWindows.InstallerTree(1, processTree, SampleChild);
-        Check(!consoleOnly.Active, "OpenConsole must not count as installer activity");
+        Check(!consoleOnly.TakeActivity(), "OpenConsole must not count as installer activity");
         processTree.Add((5, 4, "Setup.exe"));
         var sampled = new List<int>();
         var visibleTree = InstallerWindows.InstallerTree(1, processTree, sampled.Add);
@@ -386,6 +399,40 @@ public partial class MainWindow
                 lastResults.Window.Close();
             }
             Note("Blocked apps skip ahead, recheck once and stay retryable if still busy");
+            var adminBusy = App("AdminBusy");
+            var adminReady = App("AdminReady");
+            var userBusy = App("Player");
+            adminBusy.InstallScope = adminReady.InstallScope = "machine";
+            userBusy.InstallScope = "user";
+            List<Entry> declinedBatch = [adminBusy, adminReady, userBusy];
+            int approvals = 0, userChecks = 0, userInstalls = 0;
+            var graceClock = new System.Diagnostics.Stopwatch();
+            TimeSpan recheckedAfter = TimeSpan.Zero;
+            using (var declinedSession = new BatchSession(declinedBatch, probe: true)
+            {
+                Launch = _ => { approvals++; throw new System.ComponentModel.Win32Exception(1223); }
+            })
+            {
+                await RunUpdates(declinedBatch, (item, status) =>
+                {
+                    if (item != userBusy) return declinedSession.Install(item, status);
+                    userInstalls++;
+                    return Task.FromResult(false);
+                }, () => Task.FromResult(catalog), declinedSession, detectConflict: item =>
+                {
+                    if (item == adminReady) return null;
+                    if (item == userBusy)
+                    {
+                        if (++userChecks == 2) { recheckedAfter = graceClock.Elapsed; return null; }
+                        graceClock.Start();
+                    }
+                    return new("fixture", 1, "Busy");
+                });
+                Check(approvals == 1 && userChecks == 2 && userInstalls == 1 && recheckedAfter >= TimeSpan.FromMilliseconds(100),
+                    "Declined administrator jobs preserve the grace period for user updates");
+                lastResults!.Window.Close();
+            }
+            Note("Mixed-scope grace period after declined elevation tests passed");
             var dispatchedBeforeStop = 0;
             var waitingToRetry = RunUpdates([App("Editor"), App("Player")], (item, _) =>
             {

@@ -66,11 +66,13 @@ internal static partial class RunningApplications
         }
     }
 
+    static bool InstallerDirectory(string path) =>
+        path.Split('\\').Any(x => x.ToLowerInvariant() is "package cache" or "installer" or "installers" or "temp");
+
     static bool SpecificDirectory(string path)
     {
         if (!Path.IsPathFullyQualified(path) || Path.GetDirectoryName(path) == null) return false;
-        if (path.Split('\\').Any(x => x.ToLowerInvariant() is "package cache" or "installer" or "installers" or "temp"))
-            return false;
+        if (InstallerDirectory(path)) return false;
         var windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
         if (path.Equals(windows, StringComparison.OrdinalIgnoreCase) ||
             path.StartsWith(windows + "\\", StringComparison.OrdinalIgnoreCase)) return false;

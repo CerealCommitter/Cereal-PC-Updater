@@ -805,7 +805,7 @@ public partial class MainWindow : Window
                         {
                             // Give the final conflict time to clear even when no
                             // other installer ran. Share one grace period per batch.
-                            if (i == batch.Count)
+                            if (retry && sinceDeferral.IsRunning)
                             {
                                 var grace = capture ? TimeSpan.FromMilliseconds(100) : TimeSpan.FromSeconds(10);
                                 while (sinceDeferral.Elapsed < grace)
@@ -815,6 +815,7 @@ public partial class MainWindow : Window
                                 }
                                 await view.Decision;
                                 lifetime.Token.ThrowIfCancellationRequested();
+                                sinceDeferral.Stop();
                             }
                             view.Checking(entry, "Checking running apps");
                             var conflict = await Task.Run(() => detectConflict != null ? detectConflict(entry) :

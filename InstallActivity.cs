@@ -22,7 +22,9 @@ internal sealed class InstallActivity
     TimeSpan lastProgress, lastActivity, nextSample, nextCheck;
     Task<AppConflict?>? checking;
     internal string? Conflict { get; private set; }
-    internal bool Active { get; set; }
+    int pendingActivity;
+    internal void Signal() => Interlocked.Exchange(ref pendingActivity, 1);
+    internal bool TakeActivity() => Interlocked.Exchange(ref pendingActivity, 0) != 0;
     bool observed;
 
     // Track descendants, not WinGet's own spinner, pipe traffic or the updater.
@@ -46,7 +48,7 @@ internal sealed class InstallActivity
         bool known = samples.TryGetValue(pid, out var old) && old.Start == start;
         samples[pid] = (start, cpu, bytes);
         if (known && cpu - old.Cpu < TimeSpan.TicksPerMillisecond * 200 && bytes < old.Bytes + 16384) return;
-        Active = true;
+        Signal();
     }
 
     internal (string Heading, string Hint, bool Alert) Describe(InstallProgress.Reading reading, TimeSpan now,
@@ -58,8 +60,7 @@ internal sealed class InstallActivity
             lastProgress = lastActivity = now;
         }
         previous = reading;
-        if (Active) { observed = true; lastActivity = now; }
-        Active = false;
+        if (TakeActivity()) { observed = true; lastActivity = now; }
         if (lastActivity == now)
         {
             Conflict = null;
