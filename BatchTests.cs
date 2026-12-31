@@ -471,6 +471,30 @@ public partial class MainWindow
                 release.Set();
                 await windowsSearch!.All!;
                 release.Reset();
+                // The standard search is still running when the scan starts waiting, which is the usual case.
+                foreach (bool skip in new[] { false, true })
+                {
+                    for (int i = 0; i < 3; i++)
+                    {
+                        using var standardGate = new ManualResetEventSlim();
+                        using var optionalGate = new ManualResetEventSlim();
+                        using var stop = new CancellationTokenSource();
+                        var both = WindowsSearches.Start(filter =>
+                        {
+                            (filter == "" ? standardGate : optionalGate).Wait(TimeSpan.FromSeconds(20));
+                            return filter == "" ? [late] : [];
+                        }, true);
+                        var offered = both.Offers(TimeSpan.FromSeconds(skip ? 10 : 1), stop.Token);
+                        await Task.Delay(50);
+                        standardGate.Set();
+                        await both.Standard;
+                        if (skip) { await Task.Delay(100); stop.Cancel(); }
+                        var kept = await offered.WaitAsync(TimeSpan.FromSeconds(5));
+                        Check(kept.Updates is [{ UpdateId: "d.1" }] && kept.OptionalProblem.Contains(skip ? "skipped" : "timed out"), "Keep standard results that arrive during the wait");
+                        optionalGate.Set();
+                        await both.All!;
+                    }
+                }
                 int standardRuns = 0, optionalRuns = 0;
                 searchWindows = filter =>
                 {
@@ -478,20 +502,24 @@ public partial class MainWindow
                     if (Interlocked.Increment(ref optionalRuns) == 1) Slow(true);
                     return [];
                 };
+                var counted = searchWindows;
                 var stuck1 = await WindowsSearch().Offers(windowsLimit, default);
                 var stuck2 = await WindowsSearch().Offers(windowsLimit, default);
-                Check(stuck1.Updates is [{ UpdateId: "run.1" }] && stuck2.Updates is [{ UpdateId: "run.2" }] && stuck2.OptionalProblem.Contains("timed out") && optionalRuns == 1,
+                Check(stuck1.Updates is [{ UpdateId: "run.1" }] && stuck2.Updates is [{ UpdateId: "run.2" }] && stuck2.OptionalProblem.Contains("timed out") && Volatile.Read(ref optionalRuns) == 1,
                     "A new scan repeats the standard search while an optional one is stuck");
                 Check(await Confirm(false, Gone) is (true, 1, _), "A stuck optional search doesn't block a standard update");
+                searchWindows = counted;
+                var newest = WindowsSearch();
                 release.Set();
-                await lastOptional;
+                await newest.All!;
+                Check(optionalRuns == 2, "Only the newest waiting optional search runs");
                 windowsLimit = realLimit;
                 windowsRetries = [TimeSpan.FromMinutes(5)];
                 var canceling = Confirm(false, Offline);
                 for (int i = 0; i < 250 && !log[0].Contains("checking again"); i++) await Task.Delay(20);
                 Check(log[0].Contains("checking again"), "Announce the next check");
                 tracking!.Cancel();
-                Check(await canceling.WaitAsync(TimeSpan.FromSeconds(5)) is (false, 1, _), "Stop waiting between checks");
+                Check(await canceling.WaitAsync(TimeSpan.FromSeconds(5)) is (false, 1, _) && log.Take(4).Any(x => x.Contains("Stopped waiting.")), "Stop waiting between checks");
                 windowsRetries = [TimeSpan.Zero, TimeSpan.Zero];
 
                 var earlier = new TaskCompletionSource<List<Entry>>();
@@ -545,6 +573,8 @@ public partial class MainWindow
                 problems.Clear();
                 Issue("Inventory", new Exception("Offline"));
                 Check(Enumerable.Range(0, 5).All(x => Banner(x) == "Scan incomplete"), "A failed inventory affects every page");
+                Check(InventoryPages("Store").SequenceEqual([1]) && InventoryPages("Drivers").SequenceEqual([2]) && InventoryPages("Patches").SequenceEqual([3]) &&
+                    InventoryPages("Hardware").SequenceEqual([4]) && InventoryPages("Other").Length == 4, "Inventory problem pages");
                 Check(PublisherPages("NVIDIA • x").SequenceEqual([2]) && PublisherPages("Google.Chrome • x").SequenceEqual([1]), "Publisher problem pages");
                 problems.Clear();
                 group = 0;

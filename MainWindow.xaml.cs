@@ -22,6 +22,7 @@ public partial class MainWindow : Window
     CancellationTokenSource? skipWindows, skipScopes;
     WindowsSearches? windowsSearch, outdatedSearch;
     Task lastOptional = Task.CompletedTask;
+    int optionalRun;
     Func<string, List<Entry>> searchWindows = WindowsUpdates.Search;
     TimeSpan windowsLimit = TimeSpan.FromSeconds(120);
     TimeSpan[] windowsRetries = [TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(30)];
@@ -59,7 +60,8 @@ public partial class MainWindow : Window
             return await Task.Run(() => searchWindows(""));
         }
         var standard = running == null ? null : running == outdatedSearch ? Next() : running.Standard;
-        windowsSearch = WindowsSearches.Start(searchWindows, optional, standard, lastOptional);
+        int run = optional ? ++optionalRun : 0;
+        windowsSearch = WindowsSearches.Start(searchWindows, optional, standard, lastOptional, () => Volatile.Read(ref optionalRun) != run);
         if (windowsSearch.All != null) lastOptional = windowsSearch.All;
         return windowsSearch;
     }
@@ -69,6 +71,14 @@ public partial class MainWindow : Window
     readonly List<int[]> problems = [];
     static readonly int[] everyPage = [1, 2, 3, 4], appPage = [1], windowsPages = [2, 3];
     internal static int[] PublisherPages(string error) => error.StartsWith("ASRock ") ? [4] : error.StartsWith("NVIDIA ") ? [2] : appPage;
+    internal static int[] InventoryPages(string part) => part switch
+    {
+        "Registry" or "Store" or "Clients" => appPage,
+        "Drivers" => [2],
+        "Windows" or "Patches" => [3],
+        "Hardware" => [4],
+        _ => everyPage
+    };
     int ProblemCount => group == 0 ? problems.Count + GameProblemCount : problems.Count(x => x.Contains(group));
     readonly bool capture;
     static SolidColorBrush ColorOf(string hex) => new((Color)ColorConverter.ConvertFromString(hex));
@@ -375,7 +385,7 @@ public partial class MainWindow : Window
         var catalogTask = Scanner.Catalog();
         List<Entry> local = [];
         try { local = await inventory; } catch (Exception ex) { Issue("Inventory", ex); }
-        foreach (var warning in local.Where(x => x.Group == "Warning")) Issue(warning.Name, new Exception(warning.Current));
+        foreach (var warning in local.Where(x => x.Group == "Warning")) Issue(warning.Name, new Exception(warning.Current), InventoryPages(warning.Name));
         clients = local.Where(x => x.Group == "Client").ToList();
         local.RemoveAll(x => x.Group is "Client" or "Warning");
         var releases = LauncherVersions.Check(local, false);
@@ -900,7 +910,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex) when (ex is OperationCanceledException or TimeoutException)
         {
-            Note("Windows verification • " + ex.Message);
+            Note("Windows verification • " + (token.IsCancellationRequested ? "Stopped waiting." : ex.Message));
             return open;
         }
     }

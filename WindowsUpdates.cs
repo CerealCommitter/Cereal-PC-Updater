@@ -27,7 +27,7 @@ sealed record WindowsSearches(Task<List<Entry>> Standard, Task<WindowsOffers>? A
 {
     internal bool Done => All?.IsCompleted ?? Standard.IsCompleted;
 
-    internal static WindowsSearches Start(Func<string, List<Entry>> search, bool optional, Task<List<Entry>>? standard = null, Task? previousOptional = null)
+    internal static WindowsSearches Start(Func<string, List<Entry>> search, bool optional, Task<List<Entry>>? standard = null, Task? previousOptional = null, Func<bool>? replaced = null)
     {
         var first = standard ?? Task.Run(() => search(""));
         _ = first.ContinueWith(t => _ = t.Exception, TaskScheduler.Default);
@@ -37,7 +37,9 @@ sealed record WindowsSearches(Task<List<Entry>> Standard, Task<WindowsOffers>? A
             var found = await first;
             // Only one optional search runs at a time, even if an earlier one is stuck.
             if (previousOptional != null) await previousOptional.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-            return WindowsUpdates.Combine(found, search);
+            if (replaced?.Invoke() == true) return new(found, "A newer search replaced this one.");
+            // This continuation can run before others waiting for the standard results. Don't hold them up.
+            return await Task.Run(() => WindowsUpdates.Combine(found, search));
         });
         _ = all.ContinueWith(t => _ = t.Exception, TaskScheduler.Default);
         return new(first, all);
