@@ -118,6 +118,7 @@ public partial class MainWindow
         }
         if (!Dialog("Update game", panel, "Update only") || capture) return;
         string message;
+        bool issue = false;
         try
         {
             Status($"Contacting {game.Store}", play ? game.Name : $"Keep {game.Name} visible in the Epic library while it opens.", "Requesting…", true);
@@ -136,17 +137,19 @@ public partial class MainWindow
                     if (!gameActions.IsCancellationRequested) { EndLauncherWait(); ShowSummary(); }
                     return;
                 }
+                issue = !sent;
                 message = sent ? $"Requested the update for {game.Name} in {game.Store}." :
                     $"Couldn’t confirm an Update or Resume button for {game.Name}. Use {game.Store} to start or check the download.";
             }
         }
         catch (Exception ex)
         {
+            issue = true;
             message = $"Couldn’t confirm the request for {game.Name}. Check {game.Store}.\n{ex.Message}";
         }
         EndLauncherWait();
         if (gameActions.IsCancellationRequested) return;
-        Note(message);
+        Note(message, issue);
         ShowSummary();
         var result = new StackPanel();
         result.Children.Add(PanelText(message + "\n\nRefresh games to read the latest status from the launcher."));

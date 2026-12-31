@@ -104,7 +104,7 @@ public partial class MainWindow : Window
                             if (File.Exists(helper)) await SteamSession.VerifyPublisher(helper);
                             Note($"Steam diagnostics • verified publisher, local interface {(SteamSession.Owner(steam.Icon) == 0 ? "closed" : "detected")}");
                         }
-                        catch (Exception ex) { Note("Steam diagnostics • check failed (" + ex.GetType().Name + ")"); }
+                        catch (Exception ex) { Note("Steam diagnostics • check failed (" + ex.GetType().Name + ")", true); }
                     }
                     Note($"Additional launcher cards • {items.Concat(clients).Select(x => LauncherVersions.NameFor(x.Name)).Where(x => x != null).Distinct().Count()}");
                     var applications = items.Where(x => x.Ready && x.Package != "").ToList();

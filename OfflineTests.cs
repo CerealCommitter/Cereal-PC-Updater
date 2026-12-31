@@ -106,7 +106,7 @@ public partial class MainWindow
             Scan(self + "\n" + self.Replace("forced", "disabled") + "\n" + Completed(later), later).client.State == "Stale check" &&
             Scan(Completed(later), later).client.State == "Check Epic", "EGLv2 session without a current decision");
         File.WriteAllText(Path.Combine(cache.FullName, "catalog-cache.json"),
-            """{"items":{"sku":{"item":{"title":"Fixture game","categories":[{"path":"applications"},{"path":"games"}]}},"addon":{"item":{"title":"Plugin","categories":[{"path":"addons"}]}}}}""");
+            """{"items":{"sku":{"item":{"title":"Fixture game","categories":[{"path":"applications"},{"path":"Games/edition"}]}},"addon":{"item":{"title":"Plugin","categories":[{"path":"addons"}]}}}}""");
         File.WriteAllText(index, "{\"version\":1,\"entries\":3}\n" + entry + "\n" + entry.Replace("sku", "engine").Replace("product", "UE_5.8").Replace("shop", "ue") + "\n" +
             entry.Replace("sku", "addon").Replace("product", "Plugin"));
         check(GameStores.EpicV2Rows(root).Single().Name == "Fixture game", "EGLv2 lists only games");
@@ -116,6 +116,21 @@ public partial class MainWindow
         File.WriteAllText(index, "{\"version\":1,\"entries\":1}\n" + string.Join("\n", Record("A", "", false), Record("B", "1.0"), Record("A", "2.0"),
             "{\"installationId\":\"B\",\"writtenAt\":\"2026-12-30T00:00:00Z\",\"deleted\":true}", "{\"installationId\":\"A\",\"vers"));
         check(GameStores.EpicV2Rows(root).Single() is { Current: "2.0", State: "Check Epic", Key: "app-A" }, "EGLv2 appended changes");
+        List<Entry> Library(int entries, params string[] lines)
+        {
+            File.WriteAllText(index, $"{{\"version\":1,\"entries\":{entries}}}\n" + string.Join("\n", lines));
+            return GameStores.EpicV2Rows(root);
+        }
+        check(Library(1, Record("A", "1.0"), "{\"installationId\":\"A\",\"writtenAt\":\"2026-12-30T00:00:00Z\"}").Count == 0, "EGLv2 bare removal");
+        string Dated(string id, string version, int day) => Record("A", version).Replace("\"installationId\":\"A\"", $"\"installationId\":\"{id}\",\"writtenAt\":\"2026-12-{day}T00:00:00Z\"");
+        check(Library(2, Dated("old", "1.0", 10), Dated("new", "2.0", 20)).Single().Current == "2.0" &&
+            Library(2, Dated("new", "2.0", 20), Dated("old", "1.0", 10)).Single().Current == "2.0", "EGLv2 reinstall");
+        check(Library(1, Record("A", "1.0"), "{}", Record("B", "1.0")).Count(x => x.Group == "Warning") == 1 &&
+            Library(1, Record("A", "1.0"), "{}\n").Count(x => x.Group == "Warning") == 1 &&
+            Library(1, Record("A", "1.0"), "{").Count(x => x.Group == "Warning") == 0, "EGLv2 unreadable record");
+        check(Library(2, Record("A", "1.0")).Any(x => x.Current.Contains("changed while reading")), "EGLv2 missing records");
+        SteamProgressState State(string phase) => new(phase, "", Attention: true);
+        check(State("Not confirmed").Issue && State("Needs attention").Issue && !State("Paused").Issue && !State("Checking Steam").Issue, "Steam issues in Activity");
         File.WriteAllText(index, "{\"version\":1,\"entries\":2}\n" + entry.Replace("true", "false") + "\n{");
         var partial = GameStores.EpicV2Rows(root);
         check(partial.Any(x => x.State == "Incomplete") && partial.Any(x => x.Group == "Warning"), "EGLv2 partial library");

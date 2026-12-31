@@ -42,6 +42,13 @@ internal static partial class GameStores
         try
         {
             using var file = File.Open(Path.Combine(root, "installations.jsonl"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            bool finished = false;
+            if (file.Length > 0)
+            {
+                file.Position = file.Length - 1;
+                finished = file.ReadByte() == '\n';
+                file.Position = 0;
+            }
             using var reader = new StreamReader(file);
             using var header = JsonDocument.Parse(reader.ReadLine() ?? "");
             // The header counts the entries at Epic's last cleanup. Epic then appends changes, so the last line for an installation wins.
@@ -68,11 +75,12 @@ internal static partial class GameStores
                 catch (Exception ex) when (ex is JsonException or InvalidOperationException)
                 {
                     // An unfinished last line means Epic is still writing it. The earlier entry stands until then.
-                    if (!reader.EndOfStream) rows.Add(Warning(Epic, "Unreadable EGLv2 installation record."));
+                    if (!reader.EndOfStream || finished) rows.Add(Warning(Epic, "Unreadable EGLv2 installation record."));
                 }
             }
             if (count < expected) rows.Add(Warning(Epic, "Epic's library changed while reading. Refresh games."));
-            foreach (var item in current.Values)
+            // A reinstall can leave an older record for the same game. The newest one describes what is installed.
+            foreach (var item in current.Values.OrderByDescending(x => FieldText(x, "writtenAt"), StringComparer.Ordinal))
             {
                 string Field(string key) => FieldText(item, key);
                 bool Flag(string key) => item.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.True;

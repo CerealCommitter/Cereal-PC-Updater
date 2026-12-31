@@ -7,6 +7,9 @@ namespace ComputerUpdater;
 // minutes to unpack, stage and commit, and the installed build is authoritative.
 internal sealed record SteamProgressState(string Phase, string Detail, double? Fraction = null, bool Done = false, bool Attention = false)
 {
+    // A pause or a slow confirmation needs a look, but nothing has failed.
+    internal bool Issue => Attention && Phase is not ("Paused" or "Checking Steam" or "Checking build");
+
     static string Size(long bytes) => bytes switch
     {
         >= 1L << 30 => $"{bytes / 1073741824d:N2} GiB",

@@ -179,7 +179,7 @@ public partial class MainWindow
         var results = new List<string>();
         var sent = new List<Entry>();
         int confirmed = 0;
-        bool connected = false;
+        bool connected = false, failed = false;
         using var queue = new SteamQueue();
         var phases = PhaseLog(client, selected);
         using var wait = BeginLauncherWait();
@@ -211,23 +211,24 @@ public partial class MainWindow
                 game.ApplySteamRecord(fresh); // Confirm against the build installed now, not at the last scan.
                 bool accepted = await queue.Queue(id, token);
                 if (accepted) sent.Add(game);
-                else results.Add($"{game.Name} • Steam declined the request");
+                else { failed = true; results.Add($"{game.Name} • Steam declined the request"); }
             }
         }
         catch (OperationCanceledException)
         {
+            failed |= !wait.IsCancellationRequested;
             results.Add(wait.IsCancellationRequested
                 ? "Stopped sending requests. Check Steam Downloads for any already sent."
                 : "Steam timed out. Check Downloads before retrying.");
         }
-        catch (IOException ex) { results.Add(ex.Message); }
-        catch (Exception) { results.Add("Steam’s local connection is unavailable. Check Steam and retry."); }
+        catch (IOException ex) { failed = true; results.Add(ex.Message); }
+        catch (Exception) { failed = true; results.Add("Steam’s local connection is unavailable. Check Steam and retry."); }
         if (gameActions.IsCancellationRequested) return;
         if (sent.Count > 0 && !scheduled)
         {
             EndLauncherWait();
             steamStatus = $"Tracking {sent.Count} Steam update{(sent.Count == 1 ? "" : "s")}";
-            Note(steamStatus + (results.Count == 0 ? "" : "\n" + string.Join("\n", results)));
+            Note(steamStatus + (results.Count == 0 ? "" : "\n" + string.Join("\n", results)), failed);
             ShowSummary();
             await TrackSteam(sent, results, phases, queue);
             return;
@@ -249,7 +250,7 @@ public partial class MainWindow
         }
         steamStatus = !connected ? "Steam connection unavailable · See Activity" :
             selected.Count == 0 ? "Steam connected" : $"{confirmed} of {selected.Count} Steam requests confirmed";
-        Note(steamStatus + "\n" + string.Join("\n", results));
+        Note(steamStatus + "\n" + string.Join("\n", results), failed || confirmed < sent.Count);
         ShowSummary();
         if (scheduled) return;
         var panel = new StackPanel();

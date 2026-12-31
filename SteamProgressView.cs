@@ -214,7 +214,7 @@ public partial class MainWindow
                     if (offline && !state.Done) state = new("Steam closed", "Open Steam to continue this update.", Attention: true);
                     if (state.Attention && !rows[game].Attention)
                     {
-                        Note($"{game.Name} • {state.Phase} • {state.Detail}", true);
+                        Note($"{game.Name} • {state.Phase} • {state.Detail}", state.Issue);
                         notify = true;
                     }
                     rows[game].Display(state.Phase, state.Detail, state.Fraction, state.Done, state.Attention);
