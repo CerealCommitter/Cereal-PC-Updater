@@ -38,9 +38,12 @@ internal static partial class RunningApplications
         @"^(unins.*|setup|install|update|updater|launcher|dotnet|msiexec|rundll32|explorer|cmd|powershell|pwsh|winget|computerupdater|cerealpcupdater)$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+    static bool CanCheck(Entry item) => item.Group == "Applications" && item.Package != "" && item.UpdateId == "" &&
+        (item.Ready || Scanner.CanUpdateWsl(item));
+
     internal static string? Image(Entry item)
     {
-        if (item.Group != "Applications" || !(item.Ready || Scanner.CanUpdateWsl(item)) || item.Package == "" || item.UpdateId != "") return null;
+        if (!CanCheck(item)) return null;
         var icon = LocalPath(Scanner.IconPath(item.Icon));
         var folder = Path.TrimEndingDirectorySeparator(LocalPath(item.InstallDir));
         if (folder != "" && !SpecificDirectory(folder)) return null;

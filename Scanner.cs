@@ -146,9 +146,8 @@ static class Scanner
     internal static Task<string> Run(string file, int seconds, params string[] args) =>
         Run(file, seconds, CancellationToken.None, args);
 
-    internal static async Task<string> Run(string file, int seconds, CancellationToken token, params string[] args)
+    internal static Task<string> Run(string file, int seconds, CancellationToken token, params string[] args)
     {
-        token.ThrowIfCancellationRequested();
         var info = new ProcessStartInfo(file)
         {
             UseShellExecute = false,
@@ -158,6 +157,12 @@ static class Scanner
             CreateNoWindow = true
         };
         foreach (var arg in args) info.ArgumentList.Add(arg);
+        return RunCaptured(info, seconds, token);
+    }
+
+    static async Task<string> RunCaptured(ProcessStartInfo info, int seconds, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
         using var p = Process.Start(info)!;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         if (seconds > 0) timeout.CancelAfter(TimeSpan.FromSeconds(seconds));
@@ -297,16 +302,22 @@ static class Scanner
     {
         if (!CanUpdateWsl(item))
             throw new InvalidOperationException("This is not a WSL update.");
+        return WslProcess("--update");
+    }
+
+    static ProcessStartInfo WslProcess(string argument)
+    {
         return new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "wsl.exe"))
         {
             UseShellExecute = false,
+            CreateNoWindow = true,
             WorkingDirectory = Environment.SystemDirectory,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
             Environment = { ["WSL_UTF8"] = "1" },
-            ArgumentList = { "--update" }
+            ArgumentList = { argument }
         };
     }
 
@@ -338,7 +349,7 @@ static class Scanner
         _ => throw new InvalidOperationException($"wsl --update exited with code 0x{code:X8}. {detail}")
     };
 
-    internal static Task<string> WslVersion() => Run(Path.Combine(Environment.SystemDirectory, "wsl.exe"), 15, "--version");
+    internal static Task<string> WslVersion() => RunCaptured(WslProcess("--version"), 15, CancellationToken.None);
 
     internal static bool VerifyWsl(Entry item, string output)
     {

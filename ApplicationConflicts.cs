@@ -92,15 +92,14 @@ internal static partial class RunningApplications
         Roots(item, image).Select(Path.TrimEndingDirectorySeparator).Where(SpecificDirectory)
             .Select(x => x + "\\").Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
-    internal static bool NoLocation(Entry item) => item.Group == "Applications" && item.Ready &&
-        item.Package != "" && item.UpdateId == "" && Image(item) == null && Directories(item, null).Length == 0;
+    internal static bool NoLocation(Entry item) => CanCheck(item) && Image(item) == null && Directories(item, null).Length == 0;
 
     internal const string Unchecked = "Couldn’t locate the app to check if it’s running. Close it manually first.";
 
     internal static AppConflict? Conflict(Entry item, bool helpersOnly = false, IEnumerable<ProcessInfo>? snapshot = null,
         int ignoreRoot = 0)
     {
-        if (item.Group != "Applications" || !item.Ready || item.Package == "" || item.UpdateId != "") return null;
+        if (!CanCheck(item)) return null;
         var image = Image(item);
         var roots = Directories(item, image);
         if (roots.Length == 0 && (image == null || helpersOnly)) return null;

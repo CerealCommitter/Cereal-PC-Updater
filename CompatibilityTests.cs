@@ -61,7 +61,8 @@ public partial class MainWindow
         var linux = Offer("Microsoft.WSL", "Windows Subsystem for Linux", "2.7.11.0", "3.0.5", "user");
         var native = Scanner.WslCommand(linux);
         Check(native.FileName == System.IO.Path.Combine(Environment.SystemDirectory, "wsl.exe") &&
-            native.ArgumentList.SequenceEqual(["--update"]) && !native.UseShellExecute &&
+            native.ArgumentList.SequenceEqual(["--update"]) && !native.UseShellExecute && native.CreateNoWindow &&
+            native.RedirectStandardOutput && native.RedirectStandardError && native.Environment["WSL_UTF8"] == "1" &&
             Scanner.UpgradeCommand(linux).ArgumentList.First() == "upgrade", "Keep the native WSL command separate from WinGet");
         try { Scanner.WslCommand(photo); throw new Exception("WSL fallback accepted a different package"); }
         catch (InvalidOperationException) { }
@@ -81,6 +82,7 @@ public partial class MainWindow
         catch (InvalidOperationException ex) when (ex.Message.Contains("test error")) { }
         Check(!Scanner.VerifyWsl(linux, "WSL version: 2.7.11.0\nKernel version: 6.6.7") &&
             !Scanner.VerifyWsl(linux, "Kernel version: 6.6.7") &&
+            Scanner.VerifyWsl(linux.Copy(), "WSL バージョン: 3.0.5.0") &&
             Scanner.VerifyWsl(linux.Copy(), "W\0S\0L\0 version: 3.0.5.0"), "Only verify the WSL release itself");
         var original = items;
         var previousSuccess = lastSuccess;
@@ -90,6 +92,11 @@ public partial class MainWindow
             {
                 var wsl = linux.Copy();
                 if (manual) InstallerCompatibility.Manual(wsl, "Use WSL");
+                Check(RunningApplications.NoLocation(wsl), "Warn when WSL's installation directory is unknown");
+                wsl.InstallDir = @"C:\Program Files\WSL";
+                Check(RunningApplications.Conflict(wsl, helpersOnly: true,
+                    snapshot: [new(1, 0, 1, @"C:\Program Files\WSL\wslhost.exe")]) is { Count: 1 },
+                    "Check WSL helpers for both manual and automatic offers");
                 items = [wsl];
                 bool sent = false;
                 Task<bool> Update(Entry _, InstallProgress progress) { sent = true; return Task.FromResult(false); }
