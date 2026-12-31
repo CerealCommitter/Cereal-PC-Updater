@@ -235,7 +235,7 @@ public partial class MainWindow
             {
                 view.Checking(item, "Requesting app closure");
                 try { sent = await Task.Run(() => close(item, matches, token), token); }
-                catch (Exception ex) when (ex is not OperationCanceledException) { Note("Close request • " + ex.Message); }
+                catch (Exception ex) when (ex is not OperationCanceledException) { Note("Close request • " + ex.Message, true); }
                 fallback = sent ? "The app is still running. Close it manually, then check again." :
                     "Couldn’t request an exit. Close the app manually, then check again.";
                 if (sent) view.Checking(item, "Waiting for the app to close");

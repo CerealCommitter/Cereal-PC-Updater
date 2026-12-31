@@ -169,7 +169,7 @@ public partial class MainWindow : Window
                     await BatchTests((file, view) => CaptureView(file, view));
                     await InstallProgressTests(view => CaptureView("app-progress.local.png", view));
                     await SteamProgressTests(view => CaptureView("progress.local.png", view));
-                    await GameControlTests();
+                    await GameControlTests(view => CaptureView("activity.local.png", view));
                     AgreementTests(view => CaptureView("agreement.local.png", view));
                     AccountTests(view => CaptureView("accounts.local.png", view));
                     await SelfUpdateTests(view => CaptureView("self-update.local.png", view));
@@ -318,8 +318,14 @@ public partial class MainWindow : Window
         Action.IsEnabled = !working || installView != null;
         Selection();
     }
-    void Note(string text) => log.Insert(0, $"{DateTime.Now:T}    {text}");
-    void Issue(string source, Exception ex) { problems++; Note(source + " • " + ex.Message); }
+    readonly HashSet<string> logIssues = [];
+    void Note(string text, bool issue = false)
+    {
+        var line = $"{DateTime.Now:T}    {(issue ? "Issue • " : "")}{text}";
+        log.Insert(0, line);
+        if (issue) logIssues.Add(line);
+    }
+    void Issue(string source, Exception ex) { problems++; Note(source + " • " + ex.Message, true); }
     async Task<bool> Refresh()
     {
         problems = 0;
@@ -544,7 +550,7 @@ public partial class MainWindow : Window
                 }
                 catch (Exception ex)
                 {
-                    Note("Update permissions • " + ex.Message);
+                    Note("Update permissions • " + ex.Message, true);
                     // Unknown scopes stay disabled. Independent Windows offers remain eligible.
                 }
                 finally { skipScopes = null; if (IsLoaded) ShowSummary(); }
@@ -717,7 +723,7 @@ public partial class MainWindow : Window
                     uncertainInstaller = true;
                     stopAfterCurrent = true;
                     Review(entry, ex.Message);
-                    Note($"Unconfirmed • {entry.Name} • {ex.Message}");
+                    Note($"Unconfirmed • {entry.Name} • {ex.Message}", true);
                 }
                 catch (BatchSkippedException ex)
                 {
@@ -736,7 +742,7 @@ public partial class MainWindow : Window
                     var explanation = ex is BatchInstallException helper ? helper.Explanation :
                         await Task.Run(() => UpdateErrors.Explain(entry, ex.Message));
                     view.Problem(entry, "Failed", explanation, retryable: true);
-                    Note($"Failed • {entry.Name} • {explanation}\n{ex.Message}");
+                    Note($"Failed • {entry.Name} • {explanation}\n{ex.Message}", true);
                 }
                 await view.Decision;
                 if (!blocked && !initiated && !stopAfterCurrent) continue;
@@ -768,7 +774,7 @@ public partial class MainWindow : Window
                     Scanner.Merge(installed, await WaitForOperation(catalog(), lifetime.Token));
                     loaded = true;
                 }
-                catch (Exception ex) { Note("App verification • " + ex.Message); }
+                catch (Exception ex) { Note("App verification • " + ex.Message, true); }
                 var confirmed = new List<Entry>();
                 foreach (var app in apps)
                 {
@@ -784,7 +790,7 @@ public partial class MainWindow : Window
                 if (!lifetime.IsCancellationRequested && confirmed.Count > 0)
                 {
                     try { ApplyLauncherReleases(await WaitForOperation(LauncherVersions.Check(confirmed, true), lifetime.Token)); }
-                    catch (Exception ex) { Note("Launcher verification • " + ex.Message); }
+                    catch (Exception ex) { Note("Launcher verification • " + ex.Message, true); }
                 }
             }
             var patches = pending.Where(x => x.UpdateId != "").ToList();
@@ -797,7 +803,7 @@ public partial class MainWindow : Window
                     if (windowsSearch?.IsCompleted == false) throw new InvalidOperationException("Previous search is still running.");
                     offers = await WindowsSearch().WaitAsync(TimeSpan.FromSeconds(120), lifetime.Token);
                 }
-                catch (Exception ex) { Note("Windows verification • " + ex.Message); }
+                catch (Exception ex) { Note("Windows verification • " + ex.Message, true); }
                 foreach (var update in patches)
                 {
                     if (offers == null) Review(update, "Windows Update could not confirm the result. Scan again.");
@@ -812,7 +818,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            Note("Update verification • " + ex.Message);
+            Note("Update verification • " + ex.Message, true);
             foreach (var entry in succeeded.Except(restart)) Review(entry, "Verification failed. Scan again to check this update.");
         }
         finally
@@ -839,14 +845,23 @@ public partial class MainWindow : Window
         return layout;
     }
     // Selectable, so lines can be copied into a problem report.
-    TextBox ActivityText()
+    RichTextBox ActivityText()
     {
-        var text = new TextBox
+        var document = new System.Windows.Documents.FlowDocument { PagePadding = new Thickness(0), FontFamily = FontFamily, FontSize = 14, TextAlignment = TextAlignment.Left };
+        foreach (var line in log)
         {
-            Text = string.Join("\n\n", log),
+            bool issue = logIssues.Contains(line);
+            document.Blocks.Add(new System.Windows.Documents.Paragraph(new System.Windows.Documents.Run(line))
+            {
+                Margin = new Thickness(0, 0, 0, 16),
+                Foreground = ColorOf(issue ? "#B42318" : "#495976"),
+                FontWeight = issue ? FontWeights.SemiBold : FontWeights.Normal
+            });
+        }
+        var text = new RichTextBox(document)
+        {
             IsReadOnly = true,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            TextWrapping = TextWrapping.Wrap,
             BorderThickness = new Thickness(0),
             Background = Brushes.Transparent,
             Foreground = ColorOf("#495976"),
@@ -886,7 +901,7 @@ public partial class MainWindow : Window
             footer.Children.Add(b);
         }
         // A text box scrolls itself. Nesting it would swallow the mouse wheel.
-        var scroll = body is TextBox ? body : new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var scroll = body is System.Windows.Controls.Primitives.TextBoxBase ? body : new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         // Consent stays visible above the buttons when the text has to scroll.
         var layout = TopToBottom(26, scroll, head, warning, scroll, consent, footer);
         foreach (Button button in footer.Children)

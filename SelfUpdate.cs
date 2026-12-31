@@ -247,7 +247,7 @@ public partial class MainWindow
             catch (OperationCanceledException) { }
             catch (Exception ex)
             {
-                Note("Updater install • " + ex.Message);
+                Note("Updater install • " + ex.Message, true);
                 row.Display("Not updated", SelfUpdate.Explain(ex), attention: true);
                 page.Visibility = Visibility.Visible;
                 close.Content = "Close";

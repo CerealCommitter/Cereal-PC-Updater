@@ -101,6 +101,7 @@ public partial class MainWindow
         var offered = Scan(self.Replace("available_version=\"0.139.0", "available_version=\"0.140.0") + "\n" + Completed(later), later);
         check(offered.client is { LauncherUpdate: true, State: "Pending" }, "EGLv2 long session update");
         check(Scan(self + "\n" + Completed(later, "failed"), later).client.State == "Stale check" &&
+            Scan(self + "\n" + Completed(later) + " failure_count=1", later).client.State == "Stale check" &&
             Scan(self + "\n" + Completed(later, count: 0), later).client.State == "Stale check" &&
             Scan(self + "\n" + self.Replace("forced", "disabled") + "\n" + Completed(later), later).client.State == "Stale check" &&
             Scan(Completed(later), later).client.State == "Check Epic", "EGLv2 session without a current decision");
@@ -109,6 +110,12 @@ public partial class MainWindow
         File.WriteAllText(index, "{\"version\":1,\"entries\":3}\n" + entry + "\n" + entry.Replace("sku", "engine").Replace("product", "UE_5.8").Replace("shop", "ue") + "\n" +
             entry.Replace("sku", "addon").Replace("product", "Plugin"));
         check(GameStores.EpicV2Rows(root).Single().Name == "Fixture game", "EGLv2 lists only games");
+        // Epic appends changes and removals below the entries counted in the header.
+        string Record(string id, string version, bool complete = true) => entry.Replace("{", $"{{\"installationId\":\"{id}\",").Replace("product", "app-" + id)
+            .Replace("\"1.0\"", $"\"{version}\"").Replace("true", complete ? "true" : "false");
+        File.WriteAllText(index, "{\"version\":1,\"entries\":1}\n" + string.Join("\n", Record("A", "", false), Record("B", "1.0"), Record("A", "2.0"),
+            "{\"installationId\":\"B\",\"writtenAt\":\"2026-12-30T00:00:00Z\",\"deleted\":true}", "{\"installationId\":\"A\",\"vers"));
+        check(GameStores.EpicV2Rows(root).Single() is { Current: "2.0", State: "Check Epic", Key: "app-A" }, "EGLv2 appended changes");
         File.WriteAllText(index, "{\"version\":1,\"entries\":2}\n" + entry.Replace("true", "false") + "\n{");
         var partial = GameStores.EpicV2Rows(root);
         check(partial.Any(x => x.State == "Incomplete") && partial.Any(x => x.Group == "Warning"), "EGLv2 partial library");

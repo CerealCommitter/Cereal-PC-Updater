@@ -24,7 +24,7 @@ internal static partial class GameStores
                 {
                     var paths = item.TryGetProperty("categories", out var categories) && categories.ValueKind == JsonValueKind.Array
                         ? categories.EnumerateArray().Select(x => FieldText(x, "path")).Where(x => x != "").ToList() : [];
-                    titles[pair.Name] = (name, paths.Count == 0 || paths.Contains("games"));
+                    titles[pair.Name] = (name, paths.Count == 0 || paths.Any(x => (x + "/").StartsWith("games/", StringComparison.OrdinalIgnoreCase)));
                 }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or KeyNotFoundException or InvalidOperationException)
@@ -44,7 +44,9 @@ internal static partial class GameStores
             using var file = File.Open(Path.Combine(root, "installations.jsonl"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using var reader = new StreamReader(file);
             using var header = JsonDocument.Parse(reader.ReadLine() ?? "");
+            // The header counts the entries at Epic's last cleanup. Epic then appends changes, so the last line for an installation wins.
             var expected = header.RootElement.GetProperty("entries").GetInt32();
+            var current = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
             int count = 0;
             while (reader.ReadLine() is { } line)
             {
@@ -53,30 +55,47 @@ internal static partial class GameStores
                 {
                     using var data = JsonDocument.Parse(line);
                     var item = data.RootElement;
-                    string Field(string key) => FieldText(item, key);
-                    var id = Field("artifactId");
-                    if (id == "" || !item.TryGetProperty("complete", out var complete)) throw new JsonException();
+                    var key = FieldText(item, "installationId");
+                    if (key == "") key = FieldText(item, "artifactId");
+                    if (key == "") throw new JsonException();
                     count++;
-                    if (Field("platform") is not ("" or "Windows") || !seen.Add(id)) continue;
-                    var known = titles.GetValueOrDefault(Field("itemId"), ("", true));
-                    // Unreal Engine, its plugins and add-ons share this index. The classic launcher check skips them too.
-                    if (!known.Item2 || Field("namespace").Equals("ue", StringComparison.OrdinalIgnoreCase)) continue;
-                    string name = known.Item1;
-                    if (name == "") name = Path.GetFileNameWithoutExtension(Field("launchExecutable"));
-                    if (name == "") name = Path.GetFileName(Path.TrimEndingDirectorySeparator(Field("dir")));
-                    var game = Row(Epic, name == "" ? id : name, id, Field("version"));
-                    game.EpicProductId = $"{Field("namespace")}:{Field("itemId")}:{id}";
-                    game.InstallDir = Field("dir");
-                    game.State = complete.ValueKind == JsonValueKind.True ? "Check Epic" : "Incomplete";
-                    game.Source = "Epic Games • EGLv2 installation record";
-                    rows.Add(game);
+                    // A removal names the installation without describing it.
+                    bool removed = item.TryGetProperty("deleted", out var deleted) ? deleted.ValueKind is not (JsonValueKind.False or JsonValueKind.Null) :
+                        current.ContainsKey(key) && FieldText(item, "artifactId") == "" && !item.TryGetProperty("complete", out _);
+                    if (removed) current.Remove(key);
+                    else current[key] = item.Clone();
                 }
                 catch (Exception ex) when (ex is JsonException or InvalidOperationException)
                 {
-                    rows.Add(Warning(Epic, "Unreadable EGLv2 installation record."));
+                    // An unfinished last line means Epic is still writing it. The earlier entry stands until then.
+                    if (!reader.EndOfStream) rows.Add(Warning(Epic, "Unreadable EGLv2 installation record."));
                 }
             }
-            if (count != expected) rows.Add(Warning(Epic, "Epic's library changed while reading. Refresh games."));
+            if (count < expected) rows.Add(Warning(Epic, "Epic's library changed while reading. Refresh games."));
+            foreach (var item in current.Values)
+            {
+                string Field(string key) => FieldText(item, key);
+                bool Flag(string key) => item.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.True;
+                var id = Field("artifactId");
+                if (id == "" || !item.TryGetProperty("complete", out _))
+                {
+                    rows.Add(Warning(Epic, "Unreadable EGLv2 installation record."));
+                    continue;
+                }
+                if (Field("platform") is not ("" or "Windows") || !seen.Add(id)) continue;
+                var known = titles.GetValueOrDefault(Field("itemId"), ("", true));
+                // Unreal Engine, its plugins and add-ons share this index. The classic launcher check skips them too.
+                if (!known.Item2 || Flag("isFab") || Field("namespace").Equals("ue", StringComparison.OrdinalIgnoreCase)) continue;
+                string name = known.Item1;
+                if (name == "") name = Path.GetFileNameWithoutExtension(Field("launchExecutable"));
+                if (name == "") name = Path.GetFileName(Path.TrimEndingDirectorySeparator(Field("dir")));
+                var game = Row(Epic, name == "" ? id : name, id, Field("version"));
+                game.EpicProductId = $"{Field("namespace")}:{Field("itemId")}:{id}";
+                game.InstallDir = Field("dir");
+                game.State = Flag("complete") ? "Check Epic" : "Incomplete";
+                game.Source = "Epic Games • EGLv2 installation record";
+                rows.Add(game);
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or KeyNotFoundException or FormatException)
         {
@@ -85,7 +104,7 @@ internal static partial class GameStores
         return rows;
     }
 
-    static readonly Regex EpicSignal = new("""(?:^|\s)(category|app_id|installed_version|available_version|mode|result|game_count)=(?:"([^"]*)"|(\S+))""", RegexOptions.NonBacktracking);
+    static readonly Regex EpicSignal = new("""(?:^|\s)(category|app_id|installed_version|available_version|mode|result|game_count|failure_count)=(?:"([^"]*)"|(\S+))""", RegexOptions.NonBacktracking);
 
     internal static void EpicV2Checks(string root, Entry client, List<Entry> rows, DateTime now)
     {
@@ -121,7 +140,7 @@ internal static partial class GameStores
                 if (category == "SelfUpdate.DecisionChanged") decision = Get("mode") == "disabled" ? null : fields;
                 else if (category == "UpdateCheck.Completed")
                 {
-                    if (decision == null || Get("result") != "completed" || Get("game_count") is "" or "0") continue;
+                    if (decision == null || Get("result") != "completed" || Get("game_count") is "" or "0" || Get("failure_count") is not ("" or "0")) continue;
                     fields = decision;
                     category = Get("category");
                 }

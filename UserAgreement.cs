@@ -74,7 +74,7 @@ public partial class MainWindow
         }, alternate: Btn("View license", () => Open("https://github.com/CerealCommitter/Cereal-PC-Updater/blob/main/LICENSE")), cancelLabel: "Exit", consent: agree);
         if (!accepted || agree.IsChecked != true) return false;
         try { UserAgreement.Save(path); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Note("Couldn’t save your agreement. You’ll be asked again next time. • " + ex.Message); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Note("Couldn’t save your agreement. You’ll be asked again next time. • " + ex.Message, true); }
         return true;
     }
 }

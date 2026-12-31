@@ -326,7 +326,7 @@ public partial class MainWindow
         }
     }
 
-    async Task GameControlTests()
+    async Task GameControlTests(Action<FrameworkElement> capture)
     {
         // PowerShell treats curly quotes as string delimiters. A path must never run as script.
         bool rejected = false;
@@ -336,13 +336,20 @@ public partial class MainWindow
         // Activity must scroll with the mouse wheel over its text, and labels must keep their own colour.
         var saved = log.ToArray();
         log.InsertRange(0, Enumerable.Range(0, 200).Select(i => $"Sample activity {i}"));
-        bool scrolled = false;
+        Note("Sample failure", true);
+        bool scrolled = false, flagged = false;
         _ = Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
         {
             var dialog = OwnedWindows.Cast<Window>().Single(x => x.Title == "Activity this session");
             try
             {
-                var text = ((Grid)((Grid)dialog.Content).Children[0]).Children.OfType<TextBox>().Single();
+                var text = ((Grid)((Grid)dialog.Content).Children[0]).Children.OfType<RichTextBox>().Single();
+                // Issues are red and labelled, so colour isn't the only cue. Other lines keep the normal colour.
+                var lines = text.Document.Blocks.OfType<System.Windows.Documents.Paragraph>().Take(2).ToArray();
+                string Line(int i) => new System.Windows.Documents.TextRange(lines[i].ContentStart, lines[i].ContentEnd).Text;
+                flagged = lines[0].Foreground is SolidColorBrush { Color: { R: 0xB4, G: 0x23, B: 0x18 } } && Line(0).EndsWith("Issue • Sample failure") &&
+                    lines[1].Foreground is SolidColorBrush { Color: { R: 0x49, G: 0x59, B: 0x76 } } && Line(1) == "Sample activity 0";
+                capture((FrameworkElement)dialog.Content);
                 DependencyObject inner = text;
                 while (inner is not ScrollViewer) inner = VisualTreeHelper.GetChild(inner, 0);
                 ((UIElement)((ScrollViewer)inner).Content).RaiseEvent(new System.Windows.Input.MouseWheelEventArgs(
@@ -355,6 +362,7 @@ public partial class MainWindow
         Activity();
         log.Clear(); log.AddRange(saved);
         if (!scrolled) throw new Exception("Activity does not scroll with the mouse wheel");
+        if (!flagged) throw new Exception("Activity does not mark issues");
         var label = new CheckBox { Content = "Sample", Resources = Resources };
         var labelHost = new Window { Owner = this, Resources = Resources, Content = label, Width = 200, Height = 100, ShowInTaskbar = false };
         labelHost.Show();

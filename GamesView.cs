@@ -45,7 +45,7 @@ public partial class MainWindow
         foreach (var store in games.Where(x => x.Group == "Warning").GroupBy(x => x.Store))
         {
             gameIssues[store.Key] = store.Select(x => x.Current).ToArray();
-            foreach (var problem in gameIssues[store.Key]) Note(store.Key + " • " + problem);
+            foreach (var problem in gameIssues[store.Key]) Note(store.Key + " • " + problem, true);
         }
         var running = Process.GetProcessesByName("steam");
         steamRunning = running.Length > 0;

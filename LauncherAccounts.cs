@@ -36,7 +36,7 @@ internal static class LauncherAccounts
         foreach (var process in Process.GetProcessesByName(name))
             using (process)
                 try { if (process.SessionId == self.SessionId) found.Add((process.Id, process.StartTime.ToUniversalTime())); }
-                catch (InvalidOperationException) { } // Just closed.
+                catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { } // Just closed, or not readable.
         return found;
     }
 
@@ -94,9 +94,10 @@ internal static class LauncherAccounts
         using var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         var created = File.GetCreationTimeUtc(path);
         var seen = epicLogs.GetValueOrDefault(path);
-        if (seen.Created != created || file.Length < seen.Read) seen = (created, 0, SignIn.Unknown);
+        long length = file.Length;
+        if (seen.Created != created || length < seen.Read) seen = (created, 0, SignIn.Unknown);
         file.Position = seen.Read;
-        var added = new byte[file.Length - seen.Read];
+        var added = new byte[length - seen.Read];
         int count = file.ReadAtLeast(added, added.Length, throwOnEndOfStream: false);
         int end = added.AsSpan(0, count).LastIndexOf((byte)'\n') + 1;
         if (end == 0) return seen.State;

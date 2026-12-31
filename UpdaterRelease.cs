@@ -138,7 +138,7 @@ public partial class MainWindow
             brief = "Check failed";
             detail = ex is InvalidDataException ? ex.Message :
                 "Couldn’t reach GitHub or read the release. Check your connection and try again.";
-            Note("Updater check • " + ex.Message);
+            Note("Updater check • " + ex.Message, true);
         }
         finally
         {

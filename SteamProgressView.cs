@@ -214,7 +214,7 @@ public partial class MainWindow
                     if (offline && !state.Done) state = new("Steam closed", "Open Steam to continue this update.", Attention: true);
                     if (state.Attention && !rows[game].Attention)
                     {
-                        Note($"{game.Name} • {state.Phase} • {state.Detail}");
+                        Note($"{game.Name} • {state.Phase} • {state.Detail}", true);
                         notify = true;
                     }
                     rows[game].Display(state.Phase, state.Detail, state.Fraction, state.Done, state.Attention);
@@ -255,7 +255,7 @@ public partial class MainWindow
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            Note("Steam progress • " + ex.Message);
+            Note("Steam progress • " + ex.Message, true);
             status.Text = "Live progress unavailable. Check Steam Downloads.";
             mayHide = false;
             close.Content = "Close";

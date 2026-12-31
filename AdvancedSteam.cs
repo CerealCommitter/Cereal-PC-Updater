@@ -43,7 +43,7 @@ public partial class MainWindow
     void InitializeSteam()
     {
         try { steamOptions = SteamOptions.Load(); }
-        catch { Note("Couldn’t load Steam preferences. Advanced updates are off."); }
+        catch { Note("Couldn’t load Steam preferences. Advanced updates are off.", true); }
         if (steamOptions is { Enabled: true, DailyHour: int h }) steamStatus = $"Steam scheduled for {h:00}:00";
         steamTimer.Tick += SteamTick;
         steamTimer.Start();
@@ -341,7 +341,7 @@ public partial class MainWindow
             if (selected.Count > 0) await SendSteam(selected, true);
             else Note("Scheduled Steam check • no eligible pending games.");
         }
-        catch (Exception ex) { Note("Steam refresh • " + ex.Message); }
+        catch (Exception ex) { Note("Steam refresh • " + ex.Message, true); }
         finally { steamTick = false; }
     }
 }
