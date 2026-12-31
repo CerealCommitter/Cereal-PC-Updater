@@ -53,7 +53,7 @@ internal static partial class RunningApplications
             return icon;
 
         // No process-name-only matches. Require the installed directory and a known or exact executable.
-        if (folder == "") return null;
+        if (folder == "" || !SpecificDirectory(Path.TrimEndingDirectorySeparator(folder))) return null;
         var stem = item.Package.Split('.').Last();
         if (item.Package.Equals("Microsoft.VisualStudioCode", StringComparison.OrdinalIgnoreCase)) stem = "Code";
         else if (!Greenshot(item) && !stem.Equals(item.Name, StringComparison.OrdinalIgnoreCase)) return null;
@@ -207,49 +207,25 @@ public partial class MainWindow
         view.Checking(item, "Checking running apps");
         var image = RunningApplications.Image(item);
         bool wasRunning = false;
-        // A helper process, shell or parent application is evidence only. Never
-        // turn that match into a target for a close request.
-        if (detect == null || helpers != null)
-        {
-            helpers ??= () => RunningApplications.Conflict(item, helpersOnly: true);
-            while (await Task.Run(helpers, token) is { } conflict)
-            {
-                await view.Decision;
-                token.ThrowIfCancellationRequested();
-                view.Checking(item, "Waiting for your decision");
-                view.Notify(prompt: true);
-                var choice = AskRunning(item, conflict.Location, conflict.Count, conflict.Message, view.Window, view.Batch);
-                token.ThrowIfCancellationRequested();
-                if (choice == RunningChoice.Cancel) return AppDecision.Cancel;
-                if (choice == RunningChoice.Skip) return AppDecision.Skip;
-                if (choice == RunningChoice.TryOpen)
-                {
-                    Note($"Trying update with app open • {item.Name}");
-                    return AppDecision.Proceed;
-                }
-                wasRunning = true;
-                view.Checking(item, "Checking running apps");
-            }
-        }
-        if (image == null)
-        {
-            view.ReopenReminder |= wasRunning;
-            return AppDecision.Proceed;
-        }
+        // Offer normal closure of a verified main window first. Its own helper
+        // processes may exit with it. Never request closure of a helper or parent.
+        if (detect == null) helpers ??= () => RunningApplications.Conflict(item, helpersOnly: true);
         detect ??= RunningApplications.Find;
         close ??= RunningApplications.RequestClose;
-        Task<List<RunningApplications.Instance>> Matches() => Task.Run(() => detect(image), token);
+        Task<List<RunningApplications.Instance>> Matches() => image == null ? Task.FromResult<List<RunningApplications.Instance>>([]) : Task.Run(() => detect(image), token);
         var matches = await Matches();
-        wasRunning |= matches.Count > 0;
         var fallback = "";
-        while (matches.Count > 0)
+        while (true)
         {
+            var helper = matches.Count == 0 && helpers != null ? await Task.Run(helpers, token) : null;
+            if (matches.Count == 0 && helper == null) break;
+            wasRunning = true;
             await view.Decision;
             token.ThrowIfCancellationRequested();
-            var manual = fallback != "" ? fallback : RunningApplications.ManualReason(item, matches);
+            var manual = helper?.Message ?? (fallback != "" ? fallback : RunningApplications.ManualReason(item, matches));
             view.Checking(item, "Waiting for your decision");
             view.Notify(prompt: true);
-            var choice = AskRunning(item, image, matches.Count, manual, view.Window, view.Batch);
+            var choice = AskRunning(item, helper?.Location ?? image!, helper?.Count ?? matches.Count, manual, view.Window, view.Batch);
             token.ThrowIfCancellationRequested();
             if (choice == RunningChoice.Cancel) return AppDecision.Cancel;
             if (choice == RunningChoice.Skip) return AppDecision.Skip;
@@ -261,8 +237,8 @@ public partial class MainWindow
 
             var sent = false;
             // Recheck the current windows after the user has handled a save prompt.
-            if (choice == RunningChoice.Check) fallback = "";
-            if (choice == RunningChoice.Close)
+            if (choice == RunningChoice.Check) { fallback = ""; view.Checking(item, "Checking running apps"); }
+            if (choice == RunningChoice.Close && helper == null)
             {
                 view.Checking(item, "Requesting app closure");
                 try { sent = await Task.Run(() => close(item, matches, token), token); }

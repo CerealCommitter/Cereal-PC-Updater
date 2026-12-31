@@ -49,7 +49,7 @@ The **PC updates** window follows each item through installation and version che
 - **Stop after this** skips the rest of the queue without interrupting the active installer.
 - **Stop waiting** lets you leave a stalled update and skips the remaining queue. The active installer may continue. Check its status before trying again.
 
-After 20 seconds without a progress change, the updater reports how long it has been waiting or shows recent installer activity. For WinGet apps, **Possible stall** means 90 seconds have passed without a progress change or significant activity detected from installer processes. It checks reported progress, child processes, CPU time and I/O. The administrator helper reports activity for elevated batches. Windows Update and drivers can hold the same percentage while a Windows service works, so they show a waiting message without a stall alarm.
+After 20 seconds without a progress change, the updater reports how long it has been waiting or shows recent installer activity. For WinGet apps, **Possible stall** means the updater observed an installer process and then detected no progress or significant activity for 90 seconds. It samples CPU time and I/O every three seconds. The administrator helper reports activity for elevated batches. Windows Update, drivers and setups without an observable installer process show a waiting message without a stall alarm.
 
 Check the installer for prompts and save your work. If setup offers **Cancel**, you can cancel there and let the updater continue once setup exits. The updater never starts a second installation over one it is still tracking.
 
@@ -61,9 +61,9 @@ The updater flashes the taskbar and plays a system alert when it detects a minim
 
 ### Running applications
 
-Before a WinGet application update, the updater looks for running programs in the app’s installation folder in your Windows session. For example, it can identify Git Bash sessions started by Claude Code. Save your work and close the affected terminals when convenient. Detection depends on readable paths and process information. A running program may be using files the installer needs, even if it has no visible window.
+Before a WinGet application update, the updater looks for running programs in the app’s installation folder in your Windows session. For example, it can identify Git Bash sessions started by Claude Code. Save your work and close the affected terminals when convenient. Detection depends on readable paths and process information. If the updater can’t identify an application path, it warns you before installation. Close that app yourself before continuing.
 
-**Skip and continue when apps are in use** is on by default for batches. A blocked app moves to the end of the queue. The updater checks it once more and installs it under the original approval only if the conflict has cleared. Apps still in use appear as **Skipped** with a reason. Close them and use **Retry skipped** in the results. Already launched installers are never automatically retried.
+**Skip and continue when apps are in use** is on by default for batches. A blocked app moves to the end of the queue. The updater allows at least ten seconds after the last deferral before checking again. It installs the app under the original approval only if the conflict has cleared. Apps still in use appear as **Skipped** with a reason. Close them and use **Retry skipped** in the results. Already launched installers are never automatically retried.
 
 Uncheck that option to decide on each conflict. **Skip and continue** leaves that app out until you explicitly retry. **Cancel remaining updates**, Esc or closing the prompt stops the queue. A single update always prompts about a detected conflict. **Close and update** requests a normal exit only with your permission. The updater never forces an app to quit or sends a close request to the app that started a helper. **Try without closing** lets the installer handle a running app. Save first because the installer may close the app itself or fail.
 

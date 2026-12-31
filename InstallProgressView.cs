@@ -174,6 +174,11 @@ public partial class MainWindow
 
         internal void Start(Entry entry, bool retry = false, int deferred = 0)
         {
+            if (!retry && RunningApplications.NoLocation(entry))
+            {
+                versions[entry] += "\nRunning-app check unavailable.";
+                owner.Note($"{entry.Name} • {RunningApplications.Unchecked}");
+            }
             if (retry && !retrying) { retrying = true; index = 0; }
             total = retry ? deferred : rows.Count;
             index++;
@@ -189,8 +194,15 @@ public partial class MainWindow
             rows[entry].Display("Deferred", versions[entry] + "\n" + reason + " Will recheck at the end.", attention: true);
         }
 
+        internal void RecheckIn(TimeSpan left)
+        {
+            if (!owner.stopAfterCurrent)
+                SetStatus($"Close apps in use   ·   Rechecking in {Math.Ceiling(left.TotalSeconds):0}s");
+        }
+
         internal void Checking(Entry entry, string stage)
         {
+            if (retrying && !owner.stopAfterCurrent) SetStatus($"Recheck {Position}");
             owner.Status(stage, entry.Name, "View progress", true);
             Window.Title = $"{stage} • {entry.Name}";
             rows[entry].Display(stage, versions[entry]);

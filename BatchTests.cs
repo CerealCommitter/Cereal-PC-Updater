@@ -174,7 +174,7 @@ public partial class MainWindow
         git.Package = "Git.Git";
         git.InstallDir = @"C:\Program Files\Git\";
         RunningApplications.ProcessInfo[] shells = [
-            new(1, 0, 1, @"C:\Tools\claude.exe"),
+            new(1, 0, 1, @"C:\Users\Example\.local\bin\claude.exe"),
             new(2, 1, 2, @"C:\Program Files\Git\bin\bash.exe"),
             new(3, 2, 3, @"C:\Program Files\Git\usr\bin\bash.exe"),
             new(4, 1, 4, @"C:\Program Files\GitHub\bin\bash.exe"),
@@ -186,6 +186,8 @@ public partial class MainWindow
             wrappedGit.Message.Contains("Claude Code"), "Trace parent through terminal wrappers");
         Check(RunningApplications.Conflict(git, snapshot: shells, ignoreRoot: 2) == null,
             "Exclude the installer and its descendants from stall conflicts");
+        Check(RunningApplications.Conflict(git, snapshot: [shells[0] with { Path = @"C:\DesktopApp\claude.exe" }, shells[1]]) is { } desktop &&
+            !desktop.Message.Contains("Claude Code"), "A desktop app sharing a name is not necessarily the CLI");
         var portableGit = git.Copy();
         portableGit.InstallDir = @"D:\Git";
         Check(RunningApplications.Conflict(portableGit, snapshot: [shells[1] with { Path = @"D:\Git\bin\bash.exe" }]) != null,
@@ -193,8 +195,18 @@ public partial class MainWindow
         Check(RunningApplications.Conflict(git, snapshot: shells[3..]) == null &&
             RunningApplications.Conflict(git, snapshot: [shells[0] with { Started = 6 }, shells[1]]) is { } reused &&
             !reused.Message.Contains("Claude"), "Ignore unrelated files and reused owner PIDs");
-        git.InstallDir = @"C:\Program Files";
-        Check(RunningApplications.Conflict(git, snapshot: shells) == null, "Do not match the whole Programs folder");
+        var unknownApp = App("Unknown");
+        unknownApp.InstallDir = @"C:\Program Files";
+        Check(RunningApplications.NoLocation(unknownApp) && RunningApplications.Conflict(unknownApp, snapshot: shells) == null,
+            "Do not match the whole Programs folder");
+        var studio = App("LM Studio 0.4.32+3");
+        studio.Package = "ElementLabs.LMStudio";
+        studio.Icon = @"C:\Programs\LM Studio\LM Studio.exe,0";
+        Check(RunningApplications.Image(studio) == null && !RunningApplications.NoLocation(studio) &&
+            RunningApplications.Conflict(studio, snapshot: [new(8, 0, 1, @"C:\Programs\LM Studio\LM Studio.exe")]) != null,
+            "An icon can identify a conflict without authorizing closure");
+        studio.Icon = @"C:\ProgramData\Package Cache\vendor\LM Studio.exe,0";
+        Check(RunningApplications.NoLocation(studio), "Do not infer application folders from installer caches");
         var browser = App("Browser");
         browser.Icon = @"D:\Portable\Browser\Browser.exe";
         Check(RunningApplications.Conflict(browser, snapshot: [new(6, 0, 1, @"D:\Portable\Browser\helper.exe")]) != null,
@@ -210,12 +222,18 @@ public partial class MainWindow
         var monitor = new InstallActivity();
         var stalled = new InstallProgress.Reading("Installing", .4);
         bool Alert(int seconds, bool prompt = false) => monitor.Describe(stalled, TimeSpan.FromSeconds(seconds), prompt).Alert;
-        Check(!Alert(0) && !Alert(89) && Alert(90), "Frozen percentage should alert");
+        Check(!Alert(0) && !Alert(90), "Do not alert without observable installer processes");
         monitor.Record(2, 1, 0, 0);
-        Check(!Alert(91), "A new process clears a stall");
+        Check(!Alert(91), "A new process starts the activity window");
+        for (int i = 1; i <= 30; i++)
+        {
+            monitor.Record(2, 1, i * TimeSpan.TicksPerMillisecond * 10, (ulong)i * 600);
+            Check(Alert(91 + 3 * i) == (i == 30), "Low background activity must not hide a stall");
+        }
         monitor.Record(2, 1, 0, 20000);
-        Check(!Alert(181) && !Alert(270), "I/O counts as activity");
-        monitor.Record(2, 1, TimeSpan.TicksPerSecond, 20000);
+        monitor.Record(2, 1, 0, 40000);
+        Check(!Alert(182) && !Alert(270), "I/O counts as activity");
+        monitor.Record(2, 1, TimeSpan.TicksPerSecond, 40000);
         Check(!Alert(271) && Alert(361) && !Alert(362, true) && !Alert(363), "CPU and prompt recovery");
         stalled = new("Installing", .5);
         Check(!Alert(455), "Reported progress clears a stall");
@@ -344,6 +362,21 @@ public partial class MainWindow
                 lastResults.Window.Close();
             }
             Note("Blocked apps skip ahead, recheck once and stay retryable if still busy");
+            var dispatchedBeforeStop = 0;
+            var waitingToRetry = RunUpdates([App("Editor"), App("Player")], (item, _) =>
+            {
+                dispatchedBeforeStop++;
+                return Task.FromResult(false);
+            }, () => Task.FromResult(catalog), detectConflict: item =>
+                item.Name == "Player" ? new("test", 1, "Player in use") : null);
+            for (int i = 0; i < 200 && installView != null && !Body(installView.Window).Contains("Rechecking in"); i++)
+                await Task.Delay(5);
+            Check(installView != null && Body(installView.Window).Contains("Rechecking in"), "Grace period before rechecking the final app");
+            stopAfterCurrent = true;
+            tracking!.Cancel();
+            await waitingToRetry;
+            Check(dispatchedBeforeStop == 1 && lastResults!.Window.Title == "Update queue stopped", "Stop waiting cancels a pending recheck");
+            lastResults!.Window.Close();
             foreach (bool stopEarly in new[] { false, true })
             {
                 var first = App("Editor");

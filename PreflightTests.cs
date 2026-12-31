@@ -97,7 +97,8 @@ public partial class MainWindow
                         if (cancel) token.Cancel();
                         ct.ThrowIfCancellationRequested();
                         return Task.FromResult(sent || attempts > 1);
-                    }).WaitAsync(TimeSpan.FromSeconds(4));
+                    }, helpers: () => attempts == 0 ? new("Child.exe", 1, "App helper still running") : null)
+                    .WaitAsync(TimeSpan.FromSeconds(4));
                 Check(!cancel && !invalid && attempts == (retryClose ? 2 : 1) &&
                     dialogs == (retryClose ? 3 : sent ? 1 : 2) && outcome == AppDecision.Proceed,
                     "Close request and immediate manual fallback");

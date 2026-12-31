@@ -23,6 +23,7 @@ internal sealed class InstallActivity
     Task<AppConflict?>? checking;
     internal string? Conflict { get; private set; }
     internal bool Active { get; set; }
+    bool observed;
 
     // Track descendants, not WinGet's own spinner, pipe traffic or the updater.
     internal Action<int>? Probe(TimeSpan elapsed)
@@ -40,9 +41,11 @@ internal sealed class InstallActivity
 
     internal void Record(int pid, long start, long cpu, ulong bytes)
     {
-        if (samples.TryGetValue(pid, out var old) && old.Start == start &&
-            cpu - old.Cpu < TimeSpan.TicksPerMillisecond * 200 && bytes < old.Bytes + 16384) return;
+        // Compare consecutive samples. A slow trickle of timer callbacks or
+        // log writes must not accumulate into activity across the entire wait.
+        bool known = samples.TryGetValue(pid, out var old) && old.Start == start;
         samples[pid] = (start, cpu, bytes);
+        if (known && cpu - old.Cpu < TimeSpan.TicksPerMillisecond * 200 && bytes < old.Bytes + 16384) return;
         Active = true;
     }
 
@@ -55,7 +58,7 @@ internal sealed class InstallActivity
             lastProgress = lastActivity = now;
         }
         previous = reading;
-        if (Active) lastActivity = now;
+        if (Active) { observed = true; lastActivity = now; }
         Active = false;
         if (lastActivity == now)
         {
@@ -67,7 +70,7 @@ internal sealed class InstallActivity
         var phase = reading.Stage;
         if (prompt || now - lastProgress < TimeSpan.FromSeconds(20)) return (phase, "", false);
         var quiet = now - lastActivity;
-        var stalled = monitorInstaller && quiet >= TimeSpan.FromSeconds(90);
+        var stalled = monitorInstaller && observed && quiet >= TimeSpan.FromSeconds(90);
         if (stalled && detect != null && phase is "Installing" or "Removing old version" or "Setup" or "Preparing installer")
         {
             if (checking is { IsCompleted: true })

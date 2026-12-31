@@ -673,7 +673,8 @@ public partial class MainWindow : Window
         autoDefer = false;
         string caution = "Save your work first. Installers may close apps, require a restart or need a new license." +
             (lastResults == null ? "" : "\nStarting this update will replace the previous results window. Its summary stays in Activity.");
-        static string DescriptionOf(Entry x) => $"{x.Name}{(x.Optional ? "   •   Optional" : "")}   •   {x.Installed} → {x.VersionText(x.Target)}\n{(x.Package != "" ? x.Package : x.Source.Split('\n')[0])}";
+        static string DescriptionOf(Entry x) => $"{x.Name}{(x.Optional ? "   •   Optional" : "")}   •   {x.Installed} → {x.VersionText(x.Target)}\n{(x.Package != "" ? x.Package : x.Source.Split('\n')[0])}" +
+            (RunningApplications.NoLocation(x) ? "\n" + RunningApplications.Unchecked : "");
         if (batch.Count == 1)
             return Dialog("Confirm updates", PanelText(caution + "\n\n" + DescriptionOf(batch[0]) +
                 (batch[0].NeedsAdmin ? "\nAdministrator approval required." : "")), "Install update");
@@ -771,6 +772,7 @@ public partial class MainWindow : Window
         var succeeded = new List<Entry>();
         var queue = new List<Entry>(batch);
         var deferred = new HashSet<Entry>();
+        var sinceDeferral = new Stopwatch();
         bool blocked = false, initiated = false, uncertainInstaller = false, triedWindows = false, restartReported = false;
         var restart = new HashSet<Entry>();
         void Review(Entry item, string reason)
@@ -801,6 +803,19 @@ public partial class MainWindow : Window
                         bool automatic = view.Batch && autoDefer && (!capture || detectConflict != null);
                         if (automatic)
                         {
+                            // Give the final conflict time to clear even when no
+                            // other installer ran. Share one grace period per batch.
+                            if (i == batch.Count)
+                            {
+                                var grace = capture ? TimeSpan.FromMilliseconds(100) : TimeSpan.FromSeconds(10);
+                                while (sinceDeferral.Elapsed < grace)
+                                {
+                                    view.RecheckIn(grace - sinceDeferral.Elapsed);
+                                    await Task.Delay(capture ? 50 : 1000, lifetime.Token);
+                                }
+                                await view.Decision;
+                                lifetime.Token.ThrowIfCancellationRequested();
+                            }
                             view.Checking(entry, "Checking running apps");
                             var conflict = await Task.Run(() => detectConflict != null ? detectConflict(entry) :
                                 RunningApplications.Conflict(entry), lifetime.Token);
@@ -815,6 +830,7 @@ public partial class MainWindow : Window
                                     deferred.Add(entry);
                                     queue.Add(entry);
                                     view.Defer(entry, conflict.Message);
+                                    sinceDeferral.Restart();
                                 }
                                 else view.Problem(entry, "Skipped", conflict.Message + " Retry when ready.", retryable: true);
                                 Note($"{(later ? "Deferred" : "Skipped")} • {conflict.Message}");

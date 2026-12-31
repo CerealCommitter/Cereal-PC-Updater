@@ -33,11 +33,18 @@ internal static partial class RunningApplications
     static IEnumerable<string> Roots(Entry item, string? image)
     {
         var root = LocalPath(item.InstallDir);
-        if (root != "") { yield return root; yield break; }
-        if (image != null && Path.GetDirectoryName(image) is { } iconDir) yield return iconDir;
+        if (root != "" && SpecificDirectory(Path.TrimEndingDirectorySeparator(root))) { yield return root; yield break; }
+        // Icon metadata can identify an application folder even when the display
+        // name contains a version. This never authorizes a close request.
+        var icon = image ?? LocalPath(Scanner.IconPath(item.Icon));
+        if (icon.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) &&
+            !SharedImage(Path.GetFileNameWithoutExtension(icon)) && Path.GetDirectoryName(icon) is { } iconDir)
+            yield return iconDir;
         var relative = item.Package.ToLowerInvariant() switch
         {
             "git.git" => "Git",
+            "github.cli" => "GitHub CLI",
+            "amazon.awscli" or "aws.awscli" => @"Amazon\AWSCLIV2",
             "google.chrome" or "google.chrome.exe" => @"Google\Chrome\Application",
             "microsoft.edge" => @"Microsoft\Edge\Application",
             "mozilla.firefox" => "Mozilla Firefox",
@@ -62,6 +69,8 @@ internal static partial class RunningApplications
     static bool SpecificDirectory(string path)
     {
         if (!Path.IsPathFullyQualified(path) || Path.GetDirectoryName(path) == null) return false;
+        if (path.Split('\\').Any(x => x.ToLowerInvariant() is "package cache" or "installer" or "installers" or "temp"))
+            return false;
         var windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
         if (path.Equals(windows, StringComparison.OrdinalIgnoreCase) ||
             path.StartsWith(windows + "\\", StringComparison.OrdinalIgnoreCase)) return false;
@@ -77,13 +86,21 @@ internal static partial class RunningApplications
             or "users" or "apps" or "tools" or "bin" or "desktop" or "downloads" or "temp");
     }
 
+    static string[] Directories(Entry item, string? image) =>
+        Roots(item, image).Select(Path.TrimEndingDirectorySeparator).Where(SpecificDirectory)
+            .Select(x => x + "\\").Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
+    internal static bool NoLocation(Entry item) => item.Group == "Applications" && item.Ready &&
+        item.Package != "" && item.UpdateId == "" && Image(item) == null && Directories(item, null).Length == 0;
+
+    internal const string Unchecked = "Couldn’t locate the app to check if it’s running. Close it manually first.";
+
     internal static AppConflict? Conflict(Entry item, bool helpersOnly = false, IEnumerable<ProcessInfo>? snapshot = null,
         int ignoreRoot = 0)
     {
         if (item.Group != "Applications" || !item.Ready || item.Package == "" || item.UpdateId != "") return null;
         var image = Image(item);
-        var roots = Roots(item, image).Select(Path.TrimEndingDirectorySeparator).Where(SpecificDirectory)
-            .Select(x => x + "\\").ToArray();
+        var roots = Directories(item, image);
         if (roots.Length == 0 && (image == null || helpersOnly)) return null;
         var processes = (snapshot ?? SessionProcesses(ignoreRoot)).ToDictionary(p => p.Id);
         if (snapshot != null && ignoreRoot > 0)
@@ -108,7 +125,9 @@ internal static partial class RunningApplications
                 return name.ToLowerInvariant() switch
                 {
                     "explorer.exe" or "services.exe" or "svchost.exe" => null,
-                    "claude.exe" => "Claude Code (claude.exe)",
+                    "claude.exe" when parent.Path.Contains(@"\.local\bin\", StringComparison.OrdinalIgnoreCase) ||
+                        parent.Path.Contains(@"\claude-code\", StringComparison.OrdinalIgnoreCase) => "Claude Code (claude.exe)",
+                    "claude.exe" => "Claude (claude.exe)",
                     "code.exe" => "Visual Studio Code (Code.exe)",
                     _ => name
                 };
