@@ -133,7 +133,7 @@ public partial class MainWindow
             Library(1, Record("A", "1.0"), "{}\n").Count(x => x.Group == "Warning") == 1 &&
             Library(1, Record("A", "1.0"), "{").Count(x => x.Group == "Warning") == 0, "EGLv2 unreadable record");
         check(Library(2, Record("A", "1.0")).Any(x => x.Current.Contains("changed while reading")), "EGLv2 missing records");
-        string Driver(string name, string version, string group = "Drivers") => new Entry { Group = group, Name = name, Current = version }.Installed;
+        string Driver(string name, string version, string group = "Drivers") => new Entry { Group = group, Name = name, Key = group == "Hardware" ? "GPU" : "", Current = version }.Installed;
         check(Driver("NVIDIA GeForce RTX 5090", "32.0.16.2101") == "621.01" && Driver("NVIDIA GeForce RTX 5090", "32.0.16.2101", "Hardware") == "621.01" &&
             Driver("NVIDIA GeForce RTX 3080", "32.0.15.6094") == "560.94" && Driver("NVIDIA GeForce GTX 970", "30.0.15.123") == "501.23", "NVIDIA driver number");
         check(Driver("AMD Radeon(TM) Graphics", "32.0.21045.35002") == "32.0.21045.35002" && Driver("NVIDIA High Definition Audio", "1.4.5.7") == "1.4.5.7" &&
