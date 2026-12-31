@@ -9,7 +9,7 @@
     <RootNamespace>ComputerUpdater</RootNamespace>
     <Product>Cereal PC Updater</Product>
     <Authors>CerealCommitter</Authors>
-    <Version>1.0.5</Version>
+    <Version>1.0.6</Version>
     <RepositoryUrl>https://github.com/CerealCommitter/Cereal-PC-Updater</RepositoryUrl>
     <!-- The same app host handles UAC. Use the machine runtime, never a per-user extraction cache. -->
     <AppHostDotNetSearch>Global</AppHostDotNetSearch>

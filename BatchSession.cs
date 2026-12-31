@@ -26,7 +26,8 @@ internal sealed class BatchInstallException(string details, string explanation) 
 }
 
 // Only exact machine offers and Windows Update identities cross the elevation boundary.
-// The launch arguments commit to a fixed plan. Each subsequent byte can only advance it once.
+// The launch arguments commit to a fixed set. A job can move to the end once,
+// before dispatch only. No command can add a job or repeat an installation.
 internal sealed class BatchSession(List<Entry> batch, bool probe = false) : IDisposable
 {
     internal sealed record Job(string Package, string Version, string Update)
@@ -39,11 +40,11 @@ internal sealed class BatchSession(List<Entry> batch, bool probe = false) : IDis
                 Regex.IsMatch(Version, @"\A[A-Za-z0-9][A-Za-z0-9_+.-]{0,127}\z");
     }
     sealed record Reply(string State, string Message = "", InstallProgress.Reading? Reading = null, int ProcessId = 0,
-        string Explanation = "");
-    readonly Job[] jobs = batch.Where(x => x.NeedsAdmin).Select(Job.From).ToArray();
+        string Explanation = "", bool Active = false);
+    readonly Queue<Job> jobs = new(batch.Where(x => x.NeedsAdmin).Select(Job.From));
+    readonly HashSet<Job> deferred = [];
     NamedPipeServerStream? server;
     Process? worker;
-    int next;
     string? unavailable;
     bool approvalDeclined;
     internal int WorkerId => worker?.Id ?? 0;
@@ -71,8 +72,8 @@ internal sealed class BatchSession(List<Entry> batch, bool probe = false) : IDis
 
     async Task Start()
     {
-        var plan = JsonSerializer.SerializeToUtf8Bytes(jobs.Skip(next).ToArray());
-        if (plan.Length > 1048576 || jobs.Any(x => !x.Valid) || jobs.Distinct().Count() != jobs.Length)
+        var plan = JsonSerializer.SerializeToUtf8Bytes(jobs.ToArray());
+        if (plan.Length > 1048576 || jobs.Any(x => !x.Valid) || jobs.Distinct().Count() != jobs.Count)
             throw new InvalidOperationException("Invalid or duplicate administrator update. Scan again.");
         var name = Guid.NewGuid();
         var acl = new PipeSecurity();
@@ -102,21 +103,23 @@ internal sealed class BatchSession(List<Entry> batch, bool probe = false) : IDis
 
     internal bool Available(Entry entry) => !entry.NeedsAdmin || unavailable == null;
 
-    internal async Task Skip(Entry entry)
+    internal async Task Skip(Entry entry, bool retryLater = false)
     {
         if (!entry.NeedsAdmin || unavailable != null) return;
-        if (next >= jobs.Length || jobs[next] != Job.From(entry)) throw new InvalidOperationException("Unexpected update order.");
-        // Before UAC omit this job from the plan. After UAC only discard the next fixed job.
+        if (!jobs.TryPeek(out var job) || job != Job.From(entry)) throw new InvalidOperationException("Unexpected update order.");
+        if (retryLater && !CanDefer(job, deferred)) throw new InvalidOperationException("Invalid update deferral.");
         if (server != null)
         {
-            try { await server.WriteAsync(new byte[] { 0 }); }
+            try { await server.WriteAsync(new byte[] { retryLater ? (byte)2 : (byte)0 }); }
             catch (IOException)
             {
                 unavailable = "Administrator helper disconnected. Retry the remaining updates.";
                 Dispose();
             }
         }
-        if (++next == jobs.Length) Dispose();
+        jobs.Dequeue();
+        if (retryLater) jobs.Enqueue(job);
+        if (jobs.Count == 0) Dispose();
     }
 
     internal async Task<bool> Install(Entry entry, InstallProgress progress)
@@ -129,7 +132,7 @@ internal sealed class BatchSession(List<Entry> batch, bool probe = false) : IDis
             return await Scanner.Install(entry, progress);
         }
         if (unavailable != null) throw new BatchSkippedException(unavailable, approvalDeclined);
-        if (next >= jobs.Length || jobs[next] != Job.From(entry)) throw new InvalidOperationException("Unexpected update order.");
+        if (!jobs.TryPeek(out var job) || job != Job.From(entry)) throw new InvalidOperationException("Unexpected update order.");
         Reply result;
         bool dispatching = false;
         try
@@ -147,6 +150,7 @@ internal sealed class BatchSession(List<Entry> batch, bool probe = false) : IDis
             {
                 result = JsonSerializer.Deserialize<Reply>(await Read(server)) ?? throw new IOException("Invalid helper response.");
                 if (result.Reading != null) progress.Receive(result.Reading);
+                if (result.Active) progress.Activity.Signal();
                 if (result.ProcessId > 0) progress.ProcessId = result.ProcessId;
             } while (result.State == "progress");
         }
@@ -164,7 +168,8 @@ internal sealed class BatchSession(List<Entry> batch, bool probe = false) : IDis
             if (dispatching) throw new InstallationUnknownException(ex);
             throw new IOException(unavailable + " " + ex.Message, ex);
         }
-        if (++next == jobs.Length || result.State is "initiated" or "blocked") Dispose();
+        jobs.Dequeue();
+        if (jobs.Count == 0 || result.State is "initiated" or "blocked") Dispose();
         return result.State switch
         {
             "ok" => false,
@@ -185,6 +190,8 @@ internal sealed class BatchSession(List<Entry> batch, bool probe = false) : IDis
         server = null;
         worker = null;
     }
+
+    internal static bool CanDefer(Job job, HashSet<Job> moved) => job.Update == "" && moved.Add(job);
 
     internal static async Task<int> Worker(string[] args)
     {
@@ -209,7 +216,9 @@ internal sealed class BatchSession(List<Entry> batch, bool probe = false) : IDis
             Task Report(Reply message) => Send(pipe, JsonSerializer.SerializeToUtf8Bytes(message));
             List<Entry>? offers = null;
             string? winget = null, catalogError = null;
-            foreach (var job in approved)
+            var pending = new Queue<Job>(approved);
+            var moved = new HashSet<Job>();
+            while (pending.TryDequeue(out var job))
             {
                 // The user may still be deciding whether to stop. Pipe closure ends the wait
                 // on cancellation, normal disposal or parent exit. No new jobs can be added.
@@ -217,6 +226,11 @@ internal sealed class BatchSession(List<Entry> batch, bool probe = false) : IDis
                 await pipe.ReadExactlyAsync(step);
                 if (parent.HasExited) return 1;
                 if (step[0] == 0) continue;
+                if (step[0] == 2 && CanDefer(job, moved))
+                {
+                    pending.Enqueue(job);
+                    continue;
+                }
                 if (step[0] != 1) return 1;
                 Reply result;
                 try
@@ -225,7 +239,7 @@ internal sealed class BatchSession(List<Entry> batch, bool probe = false) : IDis
                     Task<bool> task;
                     if (simulate)
                     {
-                        await Report(new("progress", Reading: new("Installing", .5)));
+                        await Report(new("progress", Reading: new("Installing", .5), Active: true));
                         if (job.Package == "Fixture.Disconnect") return 1;
                         if (job.Package == "Fixture.Decline") throw new BatchSkippedException("Terms declined", voluntary: true);
                         if (job.Package == "Fixture.Fail") throw new InvalidOperationException("Simulated failure");
@@ -265,11 +279,15 @@ internal sealed class BatchSession(List<Entry> batch, bool probe = false) : IDis
                     InstallProgress.Reading? sent = null;
                     while (!task.IsCompleted)
                     {
-                        var windows = InstallerWindows.Inspect(progress.ProcessId);
+                        // Only the elevated helper may be able to read the installer
+                        // counters. Send a pulse when activity actually changes.
+                        var windows = InstallerWindows.Inspect(progress.ProcessId,
+                            job.Update == "" ? progress.Activity.Probe(progress.Elapsed.Elapsed) : null);
                         var sample = meter.Sample(progress.Latest, windows) with { Minimized = windows.Minimized };
-                        if (sent != sample)
+                        var active = progress.Activity.TakeActivity();
+                        if (sent != sample || active)
                         {
-                            try { await Report(new("progress", Reading: sample, ProcessId: progress.ProcessId)); }
+                            try { await Report(new("progress", Reading: sample, ProcessId: progress.ProcessId, Active: active)); }
                             catch (IOException) { await task; return 1; }
                             sent = sample;
                         }

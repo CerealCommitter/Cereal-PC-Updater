@@ -54,6 +54,15 @@ internal static class Program
                 if (sent != shouldSend) throw new Exception($"Unexpected close decision for {windows} windows. {matches[0]}");
             }
             Expect("two");
+            var fixture = new Entry
+            {
+                Name = "Editor", Group = "Applications", Package = "Fixture.Editor", Target = "2.0",
+                InstallDir = System.IO.Path.GetDirectoryName(executable)!
+            };
+            object? Conflict() => detector.GetMethod("Conflict", BindingFlags.Static | BindingFlags.NonPublic)!
+                .Invoke(null, [fixture, true, null, 0]);
+            if (Conflict()?.ToString()?.Contains("RunningApps.exe") != true)
+                throw new Exception("Live helper under the installation directory was not detected.");
             Test(2, false);
             child.StandardInput.WriteLine("hide second");
             Expect("one");
@@ -67,6 +76,10 @@ internal static class Program
             Expect("restored");
             Test(1, true);
             Expect("closed");
+            child.StandardInput.Close();
+            if (!child.WaitForExit(5000) || Conflict() != null)
+                throw new Exception("Conflict did not clear after the helper exited.");
+            Console.WriteLine("Live helper detection and clearance passed.");
             Console.WriteLine("Multiple windows, zero-size helper, background flash request, save prompt, tray-only and graceful close passed.");
         }
         finally

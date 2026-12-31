@@ -23,6 +23,7 @@ internal sealed class InstallProgress
     internal Reading Latest => reading;
     internal void Receive(Reading update) => reading = update;
     public readonly Stopwatch Elapsed = Stopwatch.StartNew();
+    internal readonly InstallActivity Activity = new();
     static readonly Regex sizes = new(@"(?<a>\d+(?:\.\d+)?)\s*(?<unitA>[KMGT]?i?B)\s*/\s*(?<b>\d+(?:\.\d+)?)\s*(?<unitB>[KMGT]?i?B)\s*$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
     static readonly Regex percent = new(@"(?:^|\s)(\d{1,3})\s*%\s*$", RegexOptions.NonBacktracking);
@@ -67,14 +68,17 @@ internal sealed class InstallProgress
         }
     }
 
-    public (string Heading, string Hint, bool Alert) Describe(InstallerWindows windows, Reading? snapshot = null)
+    public (string Heading, string Hint, bool Alert) Describe(InstallerWindows windows, Reading? snapshot = null,
+        Func<AppConflict?>? detect = null, bool monitorInstaller = true)
     {
-        var phase = (snapshot ?? Latest).Stage;
+        var reading = snapshot ?? Latest;
+        var phase = reading.Stage;
+        var result = Activity.Describe(reading, Elapsed.Elapsed, windows.Consent || windows.Minimized ||
+            reading.Minimized || phase == "Review Windows terms", detect, monitorInstaller);
         if (windows.Consent) return ("Check Windows approval", "Check the request and file path. Decline if you’re unsure.", true);
-        if (windows.Minimized || Latest.Minimized) return ("Installer minimized", "Open the installer to check for prompts.", true);
+        if (windows.Minimized || reading.Minimized) return ("Installer minimized", "Open the installer to check for prompts.", true);
         if (phase == "Review Windows terms") return (phase, "Switch to the Windows license terms to continue.", true);
-        if (Elapsed.Elapsed.TotalSeconds >= 20 && (snapshot ?? Latest).Fraction == null)
-            return (phase, "Still working. No percentage reported. You can stop waiting if this stalls.", false);
+        if (result.Hint != "") return result;
         if (phase == "Preparing update" && Elapsed.Elapsed.TotalSeconds >= 3)
             return (phase, "Waiting for WinGet to report progress…", false);
         return (phase, "", false);
@@ -120,25 +124,31 @@ public partial class MainWindow
         var meter = new InstallMeter();
         var rate = new DownloadRate();
         current = progress;
-        bool alerting = false;
+        string? lastAlert = null, lastConflict = null;
         string oldStamp = Stamp.Text;
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         TaskbarItemInfo = new TaskbarItemInfo();
         void Update()
         {
-            var windows = capture ? default : InstallerWindows.Inspect(progress.ProcessId);
+            var root = progress.ProcessId;
+            bool app = entry.Package != "" && entry.UpdateId == "";
+            var windows = capture ? default : InstallerWindows.Inspect(root,
+                !app || entry.NeedsAdmin ? null : progress.Activity.Probe(progress.Elapsed.Elapsed));
             var reading = capture || entry.NeedsAdmin ? progress.Latest : meter.Sample(progress.Latest, windows);
-            var (heading, hint, alert) = progress.Describe(windows, reading);
+            var (heading, hint, alert) = progress.Describe(windows, reading,
+                capture || !app ? null : () => RunningApplications.Conflict(entry, ignoreRoot: root), monitorInstaller: app);
             var elapsed = progress.Elapsed.Elapsed;
             if (elapsed < progress.RevealHintUntil && !windows.Consent) hint = "Use Alt+Tab or the taskbar to switch to the installer.";
             if (hint.Length == 0) hint = rate.Describe(reading, elapsed.TotalSeconds);
-            if (alert && !alerting)
+            if (alert && lastAlert != heading)
             {
                 InstallerWindows.Flash(new WindowInteropHelper(this).Handle);
                 if (alert) System.Media.SystemSounds.Exclamation.Play();
-                Note($"{entry.Name} • {(alert ? heading : hint)}");
+                Note($"{entry.Name} • {heading} • {hint}");
             }
-            alerting = alert;
+            lastAlert = alert ? heading : null;
+            if (progress.Activity.Conflict is { } detail && detail != lastConflict) Note($"Possible conflict • {detail}");
+            lastConflict = progress.Activity.Conflict;
             TaskbarItemInfo.ProgressState = alert ? TaskbarItemProgressState.Paused :
                 reading.Fraction != null ? TaskbarItemProgressState.Normal : TaskbarItemProgressState.Indeterminate;
             TaskbarItemInfo.ProgressValue = reading.Fraction ?? 0;

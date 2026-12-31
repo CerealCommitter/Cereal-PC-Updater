@@ -14,7 +14,7 @@ namespace ComputerUpdater;
 internal enum AppDecision { Proceed, Skip, Cancel }
 internal enum RunningChoice { Close, Check, TryOpen, Skip, Cancel }
 
-internal static class RunningApplications
+internal static partial class RunningApplications
 {
     internal sealed record Instance(int Pid, long Started, string Image, int Windows, nint Window, bool Elevated);
     internal static bool Greenshot(Entry item) => item.Package.Equals("Greenshot.Greenshot", StringComparison.OrdinalIgnoreCase);
@@ -42,13 +42,15 @@ internal static class RunningApplications
     {
         if (item.Group != "Applications" || !item.Ready || item.Package == "" || item.UpdateId != "") return null;
         var icon = LocalPath(Scanner.IconPath(item.Icon));
-        var folder = LocalPath(item.InstallDir);
+        var folder = Path.TrimEndingDirectorySeparator(LocalPath(item.InstallDir));
+        if (folder != "" && !SpecificDirectory(folder)) return null;
         string name = Path.GetFileNameWithoutExtension(icon);
         if (icon.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) &&
-            !SharedImage(name) &&
+            !SharedImage(name) && Path.GetDirectoryName(icon) is { } iconDir &&
+            (folder == "" ? SpecificDirectory(iconDir) : !InstallerDirectory(iconDir)) &&
             (folder == "" ? item.Package.EndsWith("." + name, StringComparison.OrdinalIgnoreCase) ||
                 item.Name.Equals(name, StringComparison.OrdinalIgnoreCase) :
-                icon.StartsWith(Path.TrimEndingDirectorySeparator(folder) + "\\", StringComparison.OrdinalIgnoreCase)) &&
+                icon.StartsWith(folder + "\\", StringComparison.OrdinalIgnoreCase)) &&
             (!Greenshot(item) || name.Equals("Greenshot", StringComparison.OrdinalIgnoreCase)))
             return icon;
 
@@ -193,7 +195,7 @@ public partial class MainWindow
         warning.Margin = new Thickness(0, 4, 0, 10);
         panel.Children.Add(warning);
         if (batch) panel.Children.Add(PanelText("Skip leaves this app for later. Cancel, Esc or closing this dialog stops the queue."));
-        var skip = batch ? Btn("Skip this application", () => Choose(RunningChoice.Skip)) : null;
+        var skip = batch ? Btn("Skip and continue", () => Choose(RunningChoice.Skip)) : null;
         var proceed = Dialog("Application running", panel, manual != "" ? "Check again" : "Close and update",
             owner: owner, alternate: skip, cancelLabel: batch ? "Cancel remaining updates" : "Cancel");
         return proceed ? (manual == "" ? RunningChoice.Close : RunningChoice.Check) : choice;
@@ -201,24 +203,31 @@ public partial class MainWindow
 
     async Task<AppDecision> PrepareApplication(Entry item, InstallProgressView view, CancellationToken token,
         Func<string, List<RunningApplications.Instance>>? detect = null,
-        Func<Entry, List<RunningApplications.Instance>, CancellationToken, Task<bool>>? close = null)
+        Func<Entry, List<RunningApplications.Instance>, CancellationToken, Task<bool>>? close = null,
+        Func<AppConflict?>? helpers = null)
     {
-        if (RunningApplications.Image(item) is not { } image) return AppDecision.Proceed;
+        view.Checking(item, "Checking running apps");
+        var image = RunningApplications.Image(item);
+        bool wasRunning = false;
+        // Offer normal closure of a verified main window first. Its own helper
+        // processes may exit with it. Never request closure of a helper or parent.
+        if (detect == null) helpers ??= () => RunningApplications.Conflict(item, helpersOnly: true);
         detect ??= RunningApplications.Find;
         close ??= RunningApplications.RequestClose;
-        view.Checking(item, "Checking running apps");
-        Task<List<RunningApplications.Instance>> Matches() => Task.Run(() => detect(image), token);
+        Task<List<RunningApplications.Instance>> Matches() => image == null ? Task.FromResult<List<RunningApplications.Instance>>([]) : Task.Run(() => detect(image), token);
         var matches = await Matches();
-        bool wasRunning = matches.Count > 0;
         var fallback = "";
-        while (matches.Count > 0)
+        while (true)
         {
+            var helper = matches.Count == 0 && helpers != null ? await Task.Run(helpers, token) : null;
+            if (matches.Count == 0 && helper == null) break;
+            wasRunning = true;
             await view.Decision;
             token.ThrowIfCancellationRequested();
-            var manual = fallback != "" ? fallback : RunningApplications.ManualReason(item, matches);
+            var manual = helper?.Message ?? (fallback != "" ? fallback : RunningApplications.ManualReason(item, matches));
             view.Checking(item, "Waiting for your decision");
             view.Notify(prompt: true);
-            var choice = AskRunning(item, image, matches.Count, manual, view.Window, view.Batch);
+            var choice = AskRunning(item, helper?.Location ?? image!, helper?.Count ?? matches.Count, manual, view.Window, view.Batch);
             token.ThrowIfCancellationRequested();
             if (choice == RunningChoice.Cancel) return AppDecision.Cancel;
             if (choice == RunningChoice.Skip) return AppDecision.Skip;
@@ -230,8 +239,8 @@ public partial class MainWindow
 
             var sent = false;
             // Recheck the current windows after the user has handled a save prompt.
-            if (choice == RunningChoice.Check) fallback = "";
-            if (choice == RunningChoice.Close)
+            if (choice == RunningChoice.Check) { fallback = ""; view.Checking(item, "Checking running apps"); }
+            if (choice == RunningChoice.Close && helper == null)
             {
                 view.Checking(item, "Requesting app closure");
                 try { sent = await Task.Run(() => close(item, matches, token), token); }

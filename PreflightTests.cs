@@ -78,7 +78,7 @@ public partial class MainWindow
                 var dialog = view.Window.OwnedWindows.Cast<Window>().FirstOrDefault(x => x.IsVisible);
                 if (dialog == null) return;
                 var buttons = Buttons(dialog).ToList();
-                if (buttons.Any(x => Equals(x.Content, "Skip this application"))) invalid = true;
+                if (buttons.Any(x => Equals(x.Content, "Skip and continue"))) invalid = true;
                 var text = ++dialogs == 1 ? "Close and update" : !retryClose ? "Try without closing" :
                     dialogs == 2 ? "Check again" : "Close and update";
                 if (dialogs == 2 && !buttons.Any(x => Equals(x.Content, "Check again"))) invalid = true;
@@ -97,7 +97,8 @@ public partial class MainWindow
                         if (cancel) token.Cancel();
                         ct.ThrowIfCancellationRequested();
                         return Task.FromResult(sent || attempts > 1);
-                    }).WaitAsync(TimeSpan.FromSeconds(4));
+                    }, helpers: () => attempts == 0 ? new("Child.exe", 1, "App helper still running") : null)
+                    .WaitAsync(TimeSpan.FromSeconds(4));
                 Check(!cancel && !invalid && attempts == (retryClose ? 2 : 1) &&
                     dialogs == (retryClose ? 3 : sent ? 1 : 2) && outcome == AppDecision.Proceed,
                     "Close request and immediate manual fallback");
@@ -116,6 +117,31 @@ public partial class MainWindow
         await Exercise(false, false);
         await Exercise(false, false, retryClose: true);
         await Exercise(false, true);
+        var batchView = new InstallProgressView(this, [sample, sample.Copy()]);
+        int checks = 0;
+        var prompt = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
+        prompt.Tick += (_, _) =>
+        {
+            var dialog = batchView.Window.OwnedWindows.Cast<Window>().FirstOrDefault(x => x.IsVisible);
+            if (dialog == null) return;
+            var buttons = Buttons(dialog).ToArray();
+            var next = buttons.FirstOrDefault(x => Equals(x.Content, checks == 1 ? "Check again" : "Skip and continue"));
+            if (next == null || buttons.Any(x => Equals(x.Content, "Close and update"))) dialog.DialogResult = false;
+            else next.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        };
+        prompt.Start();
+        try
+        {
+            var decision = await PrepareApplication(sample, batchView, CancellationToken.None,
+                helpers: () => { Interlocked.Increment(ref checks); return new("Helper", 1, "In use"); }).WaitAsync(TimeSpan.FromSeconds(5));
+            Check(decision == AppDecision.Skip && checks == 2 && !batchView.ReopenReminder, "Check helper then skip without requesting closure");
+        }
+        finally
+        {
+            prompt.Stop();
+            batchView.Finish(false);
+            batchView.Window.Close();
+        }
         Note("Installer log boundaries, close requests, fallback and cancellation tests passed");
     }
 }

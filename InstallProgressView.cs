@@ -25,13 +25,14 @@ public partial class MainWindow
         readonly Stopwatch elapsed = Stopwatch.StartNew();
         readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
         readonly ScrollViewer scroll;
-        int index;
+        int index, total;
+        bool retrying;
         string summary = "";
         bool finished, voluntarySkip;
         internal bool ReopenReminder { get; set; }
         internal bool Batch => rows.Count > 1;
         UpdateProgressRow? attention;
-        internal string Position => $"{index} of {rows.Count}";
+        internal string Position => $"{index} of {total}";
 
         internal InstallProgressView(MainWindow owner, List<Entry> batch)
         {
@@ -127,7 +128,7 @@ public partial class MainWindow
             owner.stopAfterCurrent = true;
             Stop.IsEnabled = false;
             Stop.Content = "Stopping…";
-            SetStatus($"Update {Position}   ·   Queue stopping");
+            SetStatus($"{(retrying ? "Recheck" : "Update")} {Position}   ·   Queue stopping");
         }
 
         void RetryUpdates()
@@ -171,17 +172,37 @@ public partial class MainWindow
             if (prompt && (alert || background)) System.Media.SystemSounds.Exclamation.Play();
         }
 
-        internal void Start(Entry entry)
+        internal void Start(Entry entry, bool retry = false, int deferred = 0)
         {
+            if (!retry && RunningApplications.NoLocation(entry))
+            {
+                versions[entry] += "\nRunning-app check unavailable.";
+                owner.Note($"{entry.Name} • {RunningApplications.Unchecked}");
+            }
+            if (retry && !retrying) { retrying = true; index = 0; }
+            total = retry ? deferred : rows.Count;
             index++;
-            heading.Text = "Updating your PC";
-            SetStatus($"Update {Position}");
-            Stop.Visibility = index < rows.Count ? Visibility.Visible : Visibility.Collapsed;
+            heading.Text = retry ? "Rechecking apps that were in use" : "Updating your PC";
+            SetStatus(retry ? $"Recheck {Position}" : $"Update {Position}" +
+                (deferred == 0 ? "" : $"   ·   {deferred} to recheck"));
+            Stop.Visibility = index < total || !retry && deferred > 0 ? Visibility.Visible : Visibility.Collapsed;
             rows[entry].Reveal();
+        }
+
+        internal void Defer(Entry entry, string reason)
+        {
+            rows[entry].Display("Deferred", versions[entry] + "\n" + reason + " Will recheck at the end.", attention: true);
+        }
+
+        internal void RecheckIn(TimeSpan left)
+        {
+            if (!owner.stopAfterCurrent)
+                SetStatus($"Close apps in use   ·   Rechecking in {Math.Ceiling(left.TotalSeconds):0}s");
         }
 
         internal void Checking(Entry entry, string stage)
         {
+            if (retrying && !owner.stopAfterCurrent) SetStatus($"Recheck {Position}");
             owner.Status(stage, entry.Name, "View progress", true);
             Window.Title = $"{stage} • {entry.Name}";
             rows[entry].Display(stage, versions[entry]);
