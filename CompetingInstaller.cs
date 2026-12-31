@@ -6,12 +6,23 @@ namespace ComputerUpdater;
 
 // Look for live setup processes, including ones left behind after Stop waiting.
 // A WinGet process alone might just be listing packages or downloading a file.
-internal sealed record CompetingInstaller(ProcessInfo Setup, int? WinGetId, string Product, bool CanReveal = false)
+internal sealed record CompetingInstaller(ProcessInfo Setup, int? WinGetId, string Product, bool CanReveal = false, bool Multiple = false)
 {
-    internal string Heading => WinGetId == null ? "Earlier installer detected" :
-        Product == "" ? "Waiting for another installer" : $"Waiting for {Product} installer to finish";
-    internal string Detail => $"{Path.GetFileName(Setup.Path)} (PID {Setup.Id}) started at " +
-        $"{DateTime.FromFileTime(Setup.Started):t}" + (WinGetId is int id ? $" under WinGet (PID {id})." : ".");
+    internal string Heading(bool reportedWait)
+    {
+        if (!reportedWait) return Product == "" ? "Another installer is running" : $"{Product} installer is running";
+        return Multiple || WinGetId == null || Product == "" ? "Waiting for another installer" : $"Waiting for {Product} installer to finish";
+    }
+    internal string Detail
+    {
+        get
+        {
+            var start = DateTime.FromFileTime(Setup.Started);
+            var stamp = start.ToString(start.Date == DateTime.Today ? "t" : "g");
+            return $"{Path.GetFileName(Setup.Path)} (PID {Setup.Id}) started at {stamp}" +
+                (WinGetId is int id ? $" under WinGet (PID {id})." : ".");
+        }
+    }
     internal string Hint => $"Another setup may be delaying this update. {Detail} " +
         (CanReveal ? "Check its window for prompts." : "No installer window is available.");
 
@@ -31,7 +42,7 @@ internal sealed record CompetingInstaller(ProcessInfo Setup, int? WinGetId, stri
             var package = Path.GetFileName(folder) ?? "";
             bool cached = (string.Equals(Path.GetDirectoryName(folder), cache, StringComparison.OrdinalIgnoreCase) ||
                 child && string.Equals(Path.GetFileName(Path.GetDirectoryName(folder)), "WinGet", StringComparison.OrdinalIgnoreCase)) &&
-                Regex.IsMatch(package, @"^[a-zA-Z0-9_-]+\.[a-zA-Z0-9_.-]+\.\d");
+                Regex.IsMatch(package, @"^[a-zA-Z0-9_+-]+\.[a-zA-Z0-9_.+-]+\.\d");
             if (!child && !cached) continue;
             bool git = Regex.IsMatch(file, @"^Git-\d[\d.]*-(?:32-bit|64-bit|arm64)\.exe$", RegexOptions.IgnoreCase);
             bool msi = file.Equals("msiexec.exe", StringComparison.OrdinalIgnoreCase);
@@ -39,7 +50,7 @@ internal sealed record CompetingInstaller(ProcessInfo Setup, int? WinGetId, stri
             string product = git ? "Git" : msi ? "MSI" : "";
             if (product == "" && cached)
             {
-                var match = Regex.Match(package, @"^[a-zA-Z0-9_-]+\.([a-zA-Z][a-zA-Z0-9_-]{0,19})\.\d");
+                var match = Regex.Match(package, @"^[a-zA-Z0-9_+-]+\.([a-zA-Z][a-zA-Z0-9_+-]{0,19})\.\d");
                 if (match.Success) product = match.Groups[1].Value;
             }
             yield return new(p, child ? p.Parent : null, product);
@@ -57,21 +68,32 @@ internal sealed record CompetingInstaller(ProcessInfo Setup, int? WinGetId, stri
             .Select(p => (p.Id, p.Parent)));
     }
 
-    static InstallerWindows Windows(ProcessInfo setup, Dictionary<int, ProcessInfo> processes) =>
-        InstallerWindows.InspectTree(WindowOwners(setup, processes), InstallerWindows.ConsentPending(InstallerWindows.Processes()));
+    internal static CompetingInstaller? Choose(IReadOnlyList<CompetingInstaller> candidates, Func<ProcessInfo, bool> hasWindow)
+    {
+        CompetingInstaller? first = null;
+        foreach (var other in candidates.OrderBy(x => x.WinGetId == null).ThenBy(x => x.Setup.Started))
+        {
+            first ??= other;
+            if (hasWindow(other.Setup)) return other with { CanReveal = true, Multiple = candidates.Count > 1 };
+        }
+        return first != null && candidates.Count > 1 ? first with { Multiple = true } : first;
+    }
 
     internal static CompetingInstaller? Check(int ignoreRoot)
     {
         var processes = RunningApplications.SessionProcesses(ignoreRoot).ToDictionary(p => p.Id);
-        if (Find(processes).OrderBy(x => x.WinGetId == null).ThenBy(x => x.Setup.Started).FirstOrDefault() is not { } other) return null;
-        var windows = Windows(other.Setup, processes);
-        return other with { CanReveal = windows.Window != 0 && !windows.Consent };
+        var candidates = Find(processes).ToList();
+        if (candidates.Count == 0) return null;
+        var consent = InstallerWindows.ConsentPending(InstallerWindows.Processes());
+        return Choose(candidates, setup => !consent &&
+            InstallerWindows.InspectTree(WindowOwners(setup, processes), consent).Window != 0);
     }
 
     internal bool Reveal()
     {
         var processes = RunningApplications.SessionProcesses(0).ToDictionary(p => p.Id);
-        var windows = Windows(Setup, processes);
+        var windows = InstallerWindows.InspectTree(WindowOwners(Setup, processes),
+            InstallerWindows.ConsentPending(InstallerWindows.Processes()));
         return !windows.Consent && windows.Reveal();
     }
 }

@@ -257,8 +257,28 @@ public partial class MainWindow
             earlier[17] = new(17, 90, time, System.IO.Path.Combine(System.IO.Path.GetTempPath(), @"WinGet\Vendor.Editor.2.0\app.exe"));
             Check(CompetingInstaller.Find(earlier).Single() is { Product: "Editor", WinGetId: null },
                 "Detached WinGet setup survives the loss of its parent");
+            var yesterday = DateTime.Today.AddDays(-1).AddHours(9);
+            earlier[18] = new(18, 90, yesterday.ToFileTime(),
+                System.IO.Path.Combine(System.IO.Path.GetTempPath(), @"WinGet\Notepad++.Notepad++.8.8.1\npp.exe"));
+            var npp = CompetingInstaller.Find(earlier).Single(x => x.Setup.Id == 18);
+            Check(npp.Product == "Notepad++" && npp.Detail.Contains(yesterday.ToString("g")),
+                "Recognize plus signs in package IDs and date earlier installations");
+            Check(CompetingInstaller.Choose([gitSetup, npp], p => p.Id == 18) is { Product: "Notepad++", CanReveal: true } &&
+                CompetingInstaller.Choose([gitSetup, npp], _ => false) is { Product: "Git", CanReveal: false, Multiple: true } several &&
+                several.Heading(true) == "Waiting for another installer", "Prioritize an available prompt without assuming lock ownership");
+            Check(InstallerWindows.AcceptCloak(2, true) && !InstallerWindows.AcceptCloak(2, false) &&
+                !InstallerWindows.AcceptCloak(1, true) && !InstallerWindows.AcceptCloak(3, true),
+                "Allow shell-cloaked windows only for installer discovery");
             var waiting = new InstallProgress { Other = gitSetup };
             waiting.Observe("Successfully verified installer hash");
+            waiting.Activity.Signal();
+            waiting.Activity.Describe(waiting.Latest, TimeSpan.FromSeconds(-100), false);
+            var stalledSetup = waiting.Describe(default);
+            Check(stalledSetup.Heading == "Possible stall" && stalledSetup.Hint.Contains("No progress") &&
+                stalledSetup.Hint.Contains("Git-"), "An earlier setup must not suppress the current setup's stall warning");
+            waiting.Activity.Signal();
+            Check(waiting.Describe(default).Heading == "Git installer is running", "Preparation alone cannot confirm a wait");
+            waiting.Observe("Waiting for another installation to complete...");
             var notice = waiting.Describe(default);
             Check(notice.Heading == "Waiting for Git installer to finish" && notice.Alert && notice.Hint.Contains("No installer window") &&
                 waiting.Describe(new(true, 0, false)).Heading == "Check Windows approval" &&

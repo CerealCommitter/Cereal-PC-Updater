@@ -79,7 +79,11 @@ internal sealed class InstallProgress
         if (windows.Consent) return ("Check Windows approval", "Check the request and file path. Decline if you’re unsure.", true);
         if (windows.Minimized || reading.Minimized) return ("Installer minimized", "Open the installer to check for prompts.", true);
         if (phase == "Review Windows terms") return (phase, "Switch to the Windows license terms to continue.", true);
-        if (Other is { } other && CanBeWaiting(reading, windows)) return (other.Heading, other.Hint, true);
+        if (Other is { } other && CanBeWaiting(reading, windows))
+        {
+            if (result.Alert) return (result.Heading, result.Hint + "\n" + other.Hint, true);
+            return (other.Heading(phase == "Waiting for another installer"), other.Hint, true);
+        }
         if (result.Hint != "") return result;
         if (phase == "Preparing update" && Elapsed.Elapsed.TotalSeconds >= 3)
             return (phase, "Waiting for WinGet to report progress…", false);

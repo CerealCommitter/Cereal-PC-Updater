@@ -65,7 +65,7 @@ internal readonly record struct InstallerWindows(bool Consent, nint Window, bool
         EnumWindows((hwnd, _) =>
         {
             GetWindowThreadProcessId(hwnd, out var pid);
-            if (!tree.Contains((int)pid) || !Presented(hwnd) || !IsWindowEnabled(hwnd)
+            if (!tree.Contains((int)pid) || !Presented(hwnd, forInstaller: true) || !IsWindowEnabled(hwnd)
                 || GetWindowTextLength(hwnd) == 0) return true;
             found = hwnd;
             return false;
@@ -95,12 +95,17 @@ internal readonly record struct InstallerWindows(bool Consent, nint Window, bool
         return true;
     }
 
-    static bool Presented(nint hwnd)
+    // Windows can cloak an installer on another virtual desktop. It can still
+    // be a reveal target. Keep app-close checks restricted to presented windows.
+    internal static bool AcceptCloak(uint flags, bool forInstaller) =>
+        flags == 0 || (forInstaller && flags == 2); // DWM_CLOAKED_SHELL
+
+    static bool Presented(nint hwnd, bool forInstaller = false)
     {
         if (!IsWindowVisible(hwnd)) return false;
         if (GetWindowRect(hwnd, out var rect) && (rect.Right <= rect.Left || rect.Bottom <= rect.Top)) return false;
         // Keep counting windows whose visibility cannot be determined.
-        return DwmGetWindowAttribute(hwnd, 14, out var cloaked, sizeof(uint)) < 0 || cloaked == 0; // DWMWA_CLOAKED
+        return DwmGetWindowAttribute(hwnd, 14, out var cloaked, sizeof(uint)) < 0 || AcceptCloak(cloaked, forInstaller);
     }
 
     internal static bool RequestWindowClose(nint hwnd, int processId)
