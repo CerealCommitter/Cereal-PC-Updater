@@ -625,7 +625,7 @@ public partial class MainWindow
                 items = [choice, standard, driver, unconfirmed, new() { Group = "Applications", Name = "Sample app", Package = "Sample.App", Target = "2.0" }, new() { Group = "Windows", Name = "KB1", Current = "KB1" }];
                 ShowSummary();
                 Tabs.Children[WindowsTab].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                Check(visible.ToHashSet().SetEquals([choice, standard, driver]) && TabLabels()[WindowsTab] == "Windows  3" && Description.Text == "2 manual   •   incl. 3 from Windows",
+                Check(visible.ToHashSet().SetEquals([choice, standard, driver, unconfirmed]) && TabLabels()[WindowsTab] == "Windows  4" && Description.Text == "2 manual   •   4 from Windows",
                     "Overview lists pending Windows updates");
                 captureView("windows-tab.local.png", (FrameworkElement)Content);
                 SelectAll.IsChecked = true;
@@ -662,7 +662,7 @@ public partial class MainWindow
                 Check(Tabs.Children.Cast<Button>().Select(x => x.TranslatePoint(new Point(), Tabs).Y).Distinct().Count() == 1, "Overview tabs fit at the minimum width");
                 var banner = new TextBlock { Text = Description.Text, FontFamily = FontFamily, FontSize = Description.FontSize };
                 banner.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-                Check(Description.Text == "28 manual   •   incl. 56 from Windows   •   28 games   •   28 launchers" && banner.DesiredSize.Width <= Description.ActualWidth,
+                Check(Description.Text == "28 manual   •   56 from Windows   •   28 games   •   28 launchers" && banner.DesiredSize.Width <= Description.ActualWidth,
                     $"The banner fits at the minimum width: {banner.DesiredSize.Width:N0} of {Description.ActualWidth:N0}");
                 captureView("narrow-tabs.local.png", (FrameworkElement)Content);
                 Width = normalWidth;

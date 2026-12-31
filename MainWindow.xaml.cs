@@ -16,8 +16,8 @@ public partial class MainWindow : Window
     readonly string[] groups = ["Overview", "Applications", "Drivers", "Windows", "Hardware", "Games"];
     readonly string[] symbols = ["\uE80F", "\uECAA", "\uE950", "\uE8A9", "\uE7F4", "\uE7FC"];
     const int WindowsTab = 3, LauncherTab = 4, GameUpdatesTab = 5;
-    // Patches, optional updates and drivers offered by Windows Update.
-    static bool IsWindowsUpdate(Entry e) => e.Ready && e.UpdateId != "";
+    // Patches, optional updates and drivers offered by Windows Update, including those waiting for a restart or another check.
+    static bool IsWindowsUpdate(Entry e) => e.UpdateId != "" && (e.Ready || e.AwaitingCheck);
     bool OverviewStoreTab => group == 0 && tab is LauncherTab or GameUpdatesTab;
     bool GamesView => groups[group] == "Games";
     LegendaryConnection? legendary;
@@ -465,8 +465,7 @@ public partial class MainWindow : Window
         {
             var scope = group == 0 ? "PC" : groups[group];
             string incomplete = issues > 0 ? "Check incomplete   •   " : "";
-            // Windows updates are already counted as automatic or manual.
-            var detail = incomplete + $"{review} manual" + (group == 0 && windows > 0 ? $"   •   incl. {windows} from Windows" : "") +
+            var detail = incomplete + $"{review} manual" + (group == 0 && windows > 0 ? $"   •   {windows} from Windows" : "") +
                 (group == 0 && breakdown != "" ? "   •   " + breakdown : "");
             if (n > 0)
                 Status($"{n} automatic update{(n == 1 ? "" : "s")}", detail,
