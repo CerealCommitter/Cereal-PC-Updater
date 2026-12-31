@@ -49,7 +49,7 @@ The **PC updates** window follows each item through installation and version che
 - **Stop after this** skips the rest of the queue without interrupting the active installer.
 - **Stop waiting** lets you leave a stalled update and skips the remaining queue. The active installer may continue. Check its status before trying again.
 
-After 20 seconds without a progress change, the updater reports how long it has been waiting or shows recent installer activity. For WinGet apps, **Possible stall** means the updater observed an installer process and then detected no progress or significant activity for 90 seconds. It samples CPU time and I/O every three seconds. The administrator helper reports activity for elevated batches. Windows Update, drivers and setups without an observable installer process show a waiting message without a stall alarm.
+After 20 seconds without a progress change, the updater reports how long it has been waiting or shows recent installer activity. For WinGet apps, **Possible stall** appears when a measured, incomplete download stops advancing for 90 seconds or an observed installer shows no progress or significant activity for 90 seconds. The updater samples CPU time and I/O every three seconds and ignores console hosts. The administrator helper reports activity for elevated batches. Windows Update, drivers, unmeasured downloads and setups without an observable installer process show a waiting message without a stall alarm.
 
 Check the installer for prompts and save your work. If setup offers **Cancel**, you can cancel there and let the updater continue once setup exits. The updater never starts a second installation over one it is still tracking.
 

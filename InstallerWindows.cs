@@ -29,6 +29,20 @@ internal readonly record struct InstallerWindows(bool Consent, nint Window, bool
         return tree;
     }
 
+    internal static HashSet<int> InstallerTree(int root, List<(int Id, int Parent, string Name)> snapshot, Action<int>? sample)
+    {
+        var tree = Tree(root, snapshot.Select(p => (p.Id, p.Parent)));
+        if (sample == null) return tree;
+        // WinGet's console host can remain alive even if the actual install
+        // runs entirely in a service. Keep the full tree for window discovery.
+        foreach (var p in snapshot)
+            if (p.Id != root && tree.Contains(p.Id) &&
+                !p.Name.Equals("conhost.exe", StringComparison.OrdinalIgnoreCase) &&
+                !p.Name.Equals("OpenConsole.exe", StringComparison.OrdinalIgnoreCase))
+                sample(p.Id);
+        return tree;
+    }
+
     public static InstallerWindows Inspect(int root, Action<int>? sample = null)
     {
         var snapshot = Processes().ToList();
@@ -36,10 +50,7 @@ internal readonly record struct InstallerWindows(bool Consent, nint Window, bool
         bool consent = snapshot.Any(p => string.Equals(p.Name, "consent.exe", StringComparison.OrdinalIgnoreCase)
             && ProcessIdToSessionId((uint)p.Id, out var owner) && owner == session);
         if (root <= 0) return new(consent, 0, false);
-        var tree = Tree(root, snapshot.Select(p => (p.Id, p.Parent)));
-        if (sample != null)
-            foreach (var pid in tree)
-                if (pid != root) sample(pid);
+        var tree = InstallerTree(root, snapshot, sample);
 
         nint found = 0;
         EnumWindows((hwnd, _) =>

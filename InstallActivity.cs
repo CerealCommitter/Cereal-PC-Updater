@@ -70,7 +70,12 @@ internal sealed class InstallActivity
         var phase = reading.Stage;
         if (prompt || now - lastProgress < TimeSpan.FromSeconds(20)) return (phase, "", false);
         var quiet = now - lastActivity;
-        var stalled = monitorInstaller && observed && quiet >= TimeSpan.FromSeconds(90);
+        // An incomplete, measured transfer is its own signal. Unmeasured
+        // downloads cannot be diagnosed from a console process.
+        if (phase == "Downloading" && monitorInstaller && reading.Fraction is >= 0 and < 1 &&
+            now - lastProgress >= TimeSpan.FromSeconds(90))
+            return ("Possible stall", $"Download progress hasn’t changed for {MainWindow.Duration(now - lastProgress)}. Check your connection.", true);
+        var stalled = monitorInstaller && phase != "Downloading" && observed && quiet >= TimeSpan.FromSeconds(90);
         if (stalled && detect != null && phase is "Installing" or "Removing old version" or "Setup" or "Preparing installer")
         {
             if (checking is { IsCompleted: true })

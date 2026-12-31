@@ -221,6 +221,30 @@ public partial class MainWindow
             "Non-Git helper detection");
         var monitor = new InstallActivity();
         var stalled = new InstallProgress.Reading("Installing", .4);
+        var consoleOnly = new InstallActivity();
+        List<(int Id, int Parent, string Name)> processTree = [(1, 0, "winget.exe"), (2, 1, "ConHost.exe"), (3, 0, "Other.exe")];
+        void SampleChild(int id) => consoleOnly.Record(id, 1, 0, 0);
+        InstallerWindows.InstallerTree(1, processTree, SampleChild);
+        consoleOnly.Describe(stalled, TimeSpan.Zero, false);
+        Check(!consoleOnly.Describe(stalled, TimeSpan.FromSeconds(100), false).Alert, "WinGet console alone cannot trigger a stall");
+        processTree.Add((4, 2, "OPENCONSOLE.EXE"));
+        InstallerWindows.InstallerTree(1, processTree, SampleChild);
+        Check(!consoleOnly.Active, "OpenConsole must not count as installer activity");
+        processTree.Add((5, 4, "Setup.exe"));
+        var sampled = new List<int>();
+        var visibleTree = InstallerWindows.InstallerTree(1, processTree, sampled.Add);
+        Check(sampled.SequenceEqual([5]) && visibleTree.SetEquals([1, 2, 4, 5]), "Sample setup across console hosts and retain window discovery");
+        foreach (double? fraction in new double?[] { null, 0, .5, 1 })
+        {
+            var transfer = new InstallActivity();
+            var download = new InstallProgress.Reading("Downloading", fraction);
+            transfer.Describe(download, TimeSpan.Zero, false);
+            Check(transfer.Describe(download, TimeSpan.FromSeconds(90), false).Alert == (fraction is >= 0 and < 1),
+                "Only measured, incomplete downloads trigger a download stall warning");
+            Check(!transfer.Describe(download with { Fraction = .75 }, TimeSpan.FromSeconds(91), false).Alert,
+                "Changed download progress clears the warning");
+        }
+        Note("Console host filtering and measured download stall tests passed");
         bool Alert(int seconds, bool prompt = false) => monitor.Describe(stalled, TimeSpan.FromSeconds(seconds), prompt).Alert;
         Check(!Alert(0) && !Alert(90), "Do not alert without observable installer processes");
         monitor.Record(2, 1, 0, 0);
