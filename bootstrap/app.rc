@@ -2,8 +2,8 @@
 1 ICON "..\\assets\\app.ico"
 
 1 VERSIONINFO
-FILEVERSION 1,0,5,0
-PRODUCTVERSION 1,0,5,0
+FILEVERSION 1,0,6,0
+PRODUCTVERSION 1,0,6,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 BEGIN
@@ -13,8 +13,8 @@ BEGIN
   BEGIN
    VALUE "FileDescription", "Cereal PC Updater"
    VALUE "CompanyName", "CerealCommitter"
-   VALUE "FileVersion", "1.0.5.0"
-   VALUE "ProductVersion", "1.0.5"
+   VALUE "FileVersion", "1.0.6.0"
+   VALUE "ProductVersion", "1.0.6"
    VALUE "ProductName", "Cereal PC Updater"
    VALUE "OriginalFilename", "CerealPCUpdater.exe"
   END

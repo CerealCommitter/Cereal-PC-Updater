@@ -28,6 +28,8 @@
 
 **One Windows approval can authorize every item marked Administrator in a batch.** Individual installers may still ask for input. PC update results stay open after verification so you can review failures, retry eligible items and close the window yourself.
 
+By default, if an app is in use, the updater continues with the rest of the batch and [checks the app again at the end](docs/guide.md#running-applications). For example, if a Git Bash session is open, you can finish your work and close it while other updates run. Apps still in use stay marked **Skipped** for you to retry later.
+
 ## What gets checked?
 
 | Area | Coverage |
