@@ -165,7 +165,7 @@ public partial class MainWindow
         else Open("steam://open/main");
     }
 
-    void EpicConnection(StackPanel panel)
+    Action EpicConnection(StackPanel panel)
     {
         panel.Children.Add(PanelText("\nOptional Epic game checks\nLegendary is an unofficial third-party tool. It runs with your permissions and accesses your Epic library over the network. Sign in opens its console authorization flow. Disconnect removes this session’s selection and leaves Legendary signed in."));
         var buttons = new WrapPanel();
@@ -208,5 +208,6 @@ public partial class MainWindow
         Display();
         panel.Children.Add(status);
         panel.Children.Add(buttons);
+        return Display;
     }
 }

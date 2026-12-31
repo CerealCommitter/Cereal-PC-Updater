@@ -912,7 +912,8 @@ public partial class MainWindow : Window
         var panel = new StackPanel();
         panel.Children.Add(PanelText("Sign in through the launchers and let them refresh first. Return here when ready. Steam’s local queue, Epic’s manifests and Epic’s log are read locally. You can skip sign-in."));
         var checks = AccountRows(panel);
-        EpicConnection(panel);
+        var connection = EpicConnection(panel);
+        checks.Tick += (_, _) => connection();
         try { return Dialog("Account sign-in", panel, "Refresh games"); }
         finally { checks.Stop(); }
     }

@@ -1,5 +1,6 @@
 using Microsoft.Win32;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Text.RegularExpressions;
 using System.Windows;
@@ -27,37 +28,55 @@ internal static class LauncherAccounts
         }
     }
 
-    static bool Running(string name)
+    // Other Windows users can have their own launcher running.
+    static List<(int Id, DateTime Started)> Running(string name)
     {
-        var found = Process.GetProcessesByName(name);
-        foreach (var process in found) process.Dispose();
-        return found.Length > 0;
+        using var self = Process.GetCurrentProcess();
+        var found = new List<(int, DateTime)>();
+        foreach (var process in Process.GetProcessesByName(name))
+            using (process)
+                try { if (process.SessionId == self.SessionId) found.Add((process.Id, process.StartTime.ToUniversalTime())); }
+                catch (InvalidOperationException) { } // Just closed.
+        return found;
     }
 
     static AccountStatus Steam()
     {
         using var steam = Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam");
         using var active = steam?.OpenSubKey("ActiveProcess");
-        return Steam(Running("steam"), active?.GetValue("ActiveUser") as int?, steam?.GetValue("AutoLoginUser") is string { Length: > 0 });
+        var running = Running("steam");
+        // Until Steam records its own process, the saved user belongs to an earlier run.
+        var user = running.Any(x => x.Id == active?.GetValue("pid") as int?) ? active?.GetValue("ActiveUser") as int? : null;
+        return Steam(running.Count > 0, user, steam?.GetValue("AutoLoginUser") is string { Length: > 0 });
     }
 
-    // Steam can leave the last user behind after a crash, so the value only counts while Steam runs.
     internal static AccountStatus Steam(bool running, int? user, bool remembered) =>
         !running ? new(SignIn.Unknown, remembered ? "Steam is closed  ·  Account remembered" : "Steam is closed") :
-        user == null ? new(SignIn.Unknown, "Couldn’t check sign-in") :
+        user == null ? new(SignIn.Unknown, "Sign-in not reported. Check Steam.") :
         user != 0 ? new(SignIn.In, "Signed in") : new(SignIn.Out, "Not signed in");
 
     static AccountStatus Epic()
     {
+        var running = Running("EpicGamesLauncher");
+        DateTime? started = running.Count > 0 ? running.Min(x => x.Started) : null;
         var logs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"com.epicgames.eglv2\logs");
-        var state = SignIn.Unknown;
-        if (Directory.Exists(logs))
-            foreach (var path in Directory.EnumerateFiles(logs, "EpicGamesLauncher_*.log").OrderByDescending(File.GetLastWriteTimeUtc).Take(5))
-            {
-                state = EpicState(path);
-                if (state != SignIn.Unknown) break;
-            }
-        return Epic(Running("EpicGamesLauncher"), state);
+        return Epic(started != null, EpicSession(logs, started));
+    }
+
+    // While Epic runs, only its current session counts. Older logs, or a running classic launcher, say nothing about it.
+    internal static SignIn EpicSession(string logs, DateTime? started)
+    {
+        if (!Directory.Exists(logs)) return SignIn.Unknown;
+        // Each name holds the session's start time in UTC.
+        static DateTime Stamp(string path) => DateTime.TryParseExact(Path.GetFileNameWithoutExtension(path)["EpicGamesLauncher_".Length..], "yyyy-MM-dd_HH-mm-ss",
+            CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var time) ? time : DateTime.MinValue;
+        foreach (var path in Directory.EnumerateFiles(logs, "EpicGamesLauncher_*.log").OrderByDescending(Stamp).Take(5))
+        {
+            if (started is { } start && Stamp(path) < start.AddSeconds(-10)) break;
+            var state = EpicState(path);
+            if (state != SignIn.Unknown) return state;
+        }
+        return SignIn.Unknown;
     }
 
     internal static AccountStatus Epic(bool running, SignIn state) => state switch
@@ -67,21 +86,23 @@ internal static class LauncherAccounts
         _ => new(SignIn.Unknown, running ? "Sign-in not reported. Check Epic." : "Epic is closed")
     };
 
-    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, SignIn State)> epicLogs = new();
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (DateTime Created, long Read, SignIn State)> epicLogs = new();
 
-    // Epic's log grows to many megabytes. After the first read, only look at what was added.
+    // Epic's log grows to many megabytes. After the first read, only look at complete lines that were added.
     internal static SignIn EpicState(string path)
     {
         using var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        long length = file.Length;
+        var created = File.GetCreationTimeUtc(path);
         var seen = epicLogs.GetValueOrDefault(path);
-        if (length == seen.Length) return seen.State;
-        if (length < seen.Length) seen = default;
-        // Overlap, because the last line may have been incomplete. Repeated events keep their order.
-        file.Position = Math.Max(0, seen.Length - 8192);
-        using var reader = new StreamReader(file);
+        if (seen.Created != created || file.Length < seen.Read) seen = (created, 0, SignIn.Unknown);
+        file.Position = seen.Read;
+        var added = new byte[file.Length - seen.Read];
+        int count = file.ReadAtLeast(added, added.Length, throwOnEndOfStream: false);
+        int end = added.AsSpan(0, count).LastIndexOf((byte)'\n') + 1;
+        if (end == 0) return seen.State;
+        using var reader = new StreamReader(new MemoryStream(added, 0, end));
         var state = EpicState(reader, seen.State);
-        epicLogs[path] = (length, state);
+        epicLogs[path] = (created, seen.Read + end, state);
         return state;
     }
 
@@ -99,7 +120,14 @@ internal static class LauncherAccounts
                 "Auth.Restore.Succeeded" or "EosClient.AuthListener.LoggedInReceived" => SignIn.In,
                 "User.AuthSignInCompleted" when line.Contains("result=\"success\"", StringComparison.Ordinal) => SignIn.In,
                 "Auth.Restore.NoToken" or "Auth.Restore.CredentialRejected" or "Auth.SignedOut" or "User.AuthSignOut" or
-                    "Auth.Refresh.SessionEnded" or "EosClient.AuthListener.LoggedOutReceived" => SignIn.Out,
+                    "Auth.Refresh.SessionEnded" or "Auth.Refresh.TimerSessionEnded" or "Auth.Refresh.TimerSignedOut" or
+                    "Auth.Refresh.CredentialRejectedSignOut" or "Auth.Refresh.InvoluntarySignOutDetail" or
+                    "EosClient.AuthListener.LoggedOutReceived" => SignIn.Out,
+                "Auth.Restore.Started" => SignIn.Unknown,
+                // These can recover, so stop claiming a sign-in until Epic reports one again.
+                "Auth.Restore.TransientFailure" or "Auth.Restore.KeyringLocked" or "Auth.Restore.TokenReadFailed" or "Auth.Restore.AccountRejected" or
+                    "Auth.Refresh.TokenRevoked" or "Auth.Refresh.NoRefreshToken" or "Auth.Refresh.Exhausted" or "Auth.Unauthenticated"
+                    when state == SignIn.In => SignIn.Unknown,
                 _ => state
             };
         }
@@ -109,10 +137,15 @@ internal static class LauncherAccounts
     // Legendary deletes this file when its account is removed.
     internal static AccountStatus Legendary(string? folder = null)
     {
-        folder ??= Path.Combine(Environment.GetEnvironmentVariable("XDG_CONFIG_HOME") is { Length: > 0 } config ? config :
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config"), "legendary");
-        var file = new FileInfo(Path.Combine(folder, "user.json"));
-        return file.Exists && file.Length > 2 ? new(SignIn.In, "Sign-in saved") : new(SignIn.Out, "Not signed in");
+        try
+        {
+            folder ??= Environment.GetEnvironmentVariable("LEGENDARY_CONFIG_PATH") is { Length: > 0 } custom ? custom :
+                Path.Combine(Environment.GetEnvironmentVariable("XDG_CONFIG_HOME") is { Length: > 0 } config ? config :
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config"), "legendary");
+            var file = new FileInfo(Path.Combine(folder, "user.json"));
+            return file.Exists && file.Length > 2 ? new(SignIn.In, "Sign-in saved") : new(SignIn.Out, "Not signed in");
+        }
+        catch (Exception) { return new(SignIn.Unknown, "Couldn’t check sign-in"); }
     }
 }
 
@@ -132,18 +165,23 @@ public partial class MainWindow
             row.Children.Add(open);
             var status = new TextBlock { Text = "Checking…", FontSize = 13, Foreground = ColorOf("#52637D"), Margin = new Thickness(0, 2, 8, 0), TextWrapping = TextWrapping.Wrap };
             AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
+            AutomationProperties.SetName(status, $"{client.Name}, Checking…");
+            AutomationProperties.SetName(open, $"Open & sign in, {client.Name}");
             row.Children.Add(new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { new TextBlock { Text = client.Name }, status } });
             panel.Children.Add(row);
             rows.Add((client.Name, status, open));
         }
         bool reading = false;
+        var read = accountStatus;
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         async void Update(object? sender, EventArgs e)
         {
             if (reading) return;
             reading = true;
             try
             {
-                var found = await Task.Run(() => rows.Select(x => accountStatus(x.Name)).ToArray());
+                var found = await Task.Run(() => rows.Select(x => read(x.Name)).ToArray());
+                if (!timer.IsEnabled) return; // The window closed.
                 foreach (var (row, status) in rows.Zip(found))
                 {
                     row.Open.Content = status.State == SignIn.In ? "Open" : "Open & sign in";
@@ -151,6 +189,7 @@ public partial class MainWindow
                     if (row.Status.Text == status.Text) continue;
                     row.Status.Text = status.Text;
                     row.Status.Foreground = ColorOf(status.Ink);
+                    AutomationProperties.SetName(row.Status, $"{row.Name}, {status.Text}");
                     Announce(row.Status);
                 }
             }
@@ -158,7 +197,6 @@ public partial class MainWindow
         }
         static void Announce(UIElement element) =>
             System.Windows.Automation.Peers.UIElementAutomationPeer.FromElement(element)?.RaiseAutomationEvent(System.Windows.Automation.Peers.AutomationEvents.LiveRegionChanged);
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         timer.Tick += Update;
         timer.Start();
         Update(null, EventArgs.Empty);
@@ -176,7 +214,9 @@ public partial class MainWindow
         Check(Epic("Auth.Restore.NoToken") == SignIn.Out && Epic(success, "User.AuthSignOut") == SignIn.Out &&
             Epic("Auth.Restore.Succeeded", "Auth.Refresh.SessionEnded") == SignIn.Out && Epic("Auth.Restore.CredentialRejected") == SignIn.Out, "Epic signed out");
         Check(Epic() == SignIn.Unknown && Epic("Auth.Restore.Started", "Auth.Refresh.Scheduled") == SignIn.Unknown &&
-            Epic("User.AuthSignInCompleted result=\"failure\"") == SignIn.Unknown && Epic("Auth.Restore.SucceededLater") == SignIn.Unknown, "Epic unknown");
+            Epic("User.AuthSignInCompleted result=\"failure\"") == SignIn.Unknown &&
+            Epic("Auth.Restore.Succeeded", "Auth.Refresh.TokenRevoked") == SignIn.Unknown && Epic("User.AuthSignOut", "Auth.Unauthenticated") == SignIn.Out &&
+            Epic("Auth.Restore.Succeeded", "Auth.Refresh.TimerSignedOut") == SignIn.Out && Epic(success, "Auth.Refresh.TokenRevoked", success) == SignIn.In && Epic("Auth.Restore.SucceededLater") == SignIn.Unknown, "Epic unknown");
         Check(LauncherAccounts.Epic(false, SignIn.In).State == SignIn.Unknown && LauncherAccounts.Epic(true, SignIn.In).Text == "Signed in", "Epic closed");
         Check(LauncherAccounts.Steam(true, 5, true).State == SignIn.In && LauncherAccounts.Steam(true, 0, true).State == SignIn.Out &&
             LauncherAccounts.Steam(true, null, true).State == SignIn.Unknown && LauncherAccounts.Steam(false, 5, true).State == SignIn.Unknown, "Steam status");
@@ -190,12 +230,25 @@ public partial class MainWindow
             Check(LauncherAccounts.Legendary(folder.FullName).State == SignIn.In, "Legendary signed in");
 
             var log = Path.Combine(folder.FullName, "epic.log");
-            File.WriteAllText(log, "x category=Auth.Restore.Succeeded a=1\n" + new string('-', 20000) + "\nx category=User.Auth");
+            File.WriteAllText(log, "x category=Auth.Restore.Succeeded a=1\n" + new string('-', 20000) + "\nx category=User.AuthSignOut");
             Check(LauncherAccounts.EpicState(log) == SignIn.In && LauncherAccounts.EpicState(log) == SignIn.In, "Epic log");
-            File.AppendAllText(log, "SignOut a=1\n");
+            File.AppendAllText(log, "Later a=1\n");
+            Check(LauncherAccounts.EpicState(log) == SignIn.In, "Epic unfinished line");
+            File.AppendAllText(log, "x category=User.AuthSignOut a=1\n");
             Check(LauncherAccounts.EpicState(log) == SignIn.Out, "Epic log growth");
             File.WriteAllText(log, "x category=Auth.Restore.Started\n");
             Check(LauncherAccounts.EpicState(log) == SignIn.Unknown, "Epic log replaced");
+
+            // A running launcher only counts events from its own session.
+            void Session(string time, string name) => File.WriteAllText(Path.Combine(folder.FullName, $"EpicGamesLauncher_2026-12-30_{time}.log"), $"x category={name}\n");
+            var start = new DateTime(2026, 12, 30, 12, 0, 0, DateTimeKind.Utc);
+            Session("08-00-00", "Auth.Restore.Succeeded");
+            Check(LauncherAccounts.EpicSession(folder.FullName, null) == SignIn.In && LauncherAccounts.EpicSession(folder.FullName, start) == SignIn.Unknown, "Epic earlier session");
+            Session("12-00-01", "Auth.Restore.Started");
+            Check(LauncherAccounts.EpicSession(folder.FullName, start) == SignIn.Unknown, "Epic restore pending");
+            Session("12-00-02", "Auth.Restore.Succeeded");
+            Session("12-30-00", "Auth.Refresh.Scheduled");
+            Check(LauncherAccounts.EpicSession(folder.FullName, start) == SignIn.In, "Epic current session");
 
             // The open window follows a sign-in made in the launcher.
             clients = [new() { Name = "Epic Games Launcher", Group = "Client" }, new() { Name = "Steam", Group = "Client" }];
@@ -205,20 +258,21 @@ public partial class MainWindow
             _ = Dispatcher.BeginInvoke(async () =>
             {
                 Window? win = null;
-                for (int i = 0; i < 100 && win == null; i++) { await Task.Delay(50); win = OwnedWindows.Cast<Window>().SingleOrDefault(x => x.IsLoaded); }
-                if (win == null) return;
-                var content = (FrameworkElement)win.Content;
-                static IEnumerable<DependencyObject> All(DependencyObject parent) => LogicalTreeHelper.GetChildren(parent).OfType<DependencyObject>().SelectMany(x => All(x).Prepend(x));
-                int Count(string text) => All(content).Count(x => x is TextBlock { Text: var t } && t == text || x is Button { Content: string c } && c == text);
-                async Task<bool> Wait(Func<bool> ready) { for (int i = 0; i < 120 && !ready(); i++) await Task.Delay(50); return ready(); }
-                if (!await Wait(() => Count("Not signed in") == 1 && Count("Signed in") == 1 && Count("Open & sign in") == 1 && Count("Open") == 1)) problem = "first status";
-                else
+                try
                 {
+                    async Task<bool> Wait(Func<bool> ready) { for (int i = 0; i < 200 && !ready(); i++) await Task.Delay(50); return ready(); }
+                    if (!await Wait(() => (win = OwnedWindows.Cast<Window>().FirstOrDefault(x => x.IsLoaded)) != null)) return;
+                    var content = (FrameworkElement)win!.Content;
+                    static IEnumerable<DependencyObject> All(DependencyObject parent) => LogicalTreeHelper.GetChildren(parent).OfType<DependencyObject>().SelectMany(x => All(x).Prepend(x));
+                    int Count(string text) => All(content).Count(x => x is TextBlock { Text: var t } && t == text || x is Button { Content: string c } && c == text);
+                    problem = "first status";
+                    if (!await Wait(() => Count("Not signed in") == 1 && Count("Signed in") == 1 && Count("Open & sign in") == 1 && Count("Open") == 1)) return;
                     screenshot(content);
                     signedIn = true;
                     problem = await Wait(() => Count("Signed in") == 2 && Count("Open") == 2) ? null : "live status";
                 }
-                win.DialogResult = false;
+                catch (Exception ex) { problem = ex.Message; }
+                finally { foreach (var open in OwnedWindows.Cast<Window>().ToArray()) open.Close(); }
             });
             Check(!Accounts() && problem == null, problem ?? "dialog");
             Note("Account sign-in status tests passed");
