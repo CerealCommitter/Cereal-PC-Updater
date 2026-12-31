@@ -736,6 +736,8 @@ public partial class MainWindow : Window
                         }
                     }
                     dispatched = true;
+                    // A Windows search from before this installation is out of date, even if verification never runs.
+                    if (entry.UpdateId != "") outdatedSearch = windowsSearch;
                     try
                     {
                         if (await InstallOne(entry, view, install)) restart.Add(entry);

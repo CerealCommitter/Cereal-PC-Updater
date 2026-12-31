@@ -544,6 +544,14 @@ public partial class MainWindow
                 Check(next != outdatedSearch && !next.Standard.IsCompleted && WindowsSearch() == next, "A scan waits for a search from before an installation");
                 oldSearch.SetResult([late]);
                 Check((await next.Offers(TimeSpan.FromSeconds(10), default)).Updates is [{ UpdateId: "new.1" }], "A scan ignores results from before an installation");
+                var beforeRestart = new TaskCompletionSource<List<Entry>>();
+                windowsSearch = new(beforeRestart.Task, null);
+                outdatedSearch = null;
+                await RunUpdates([new() { Group = "Windows", Name = "Restart patch", UpdateId = "r.1", Target = "KB4" }], (_, _) => Task.FromResult(true), () => Task.FromResult(catalog));
+                lastResults!.Window.Close();
+                next = WindowsSearch();
+                beforeRestart.SetResult([late]);
+                Check((await next.Offers(TimeSpan.FromSeconds(10), default)).Updates is [{ UpdateId: "new.1" }], "A scan after a restart notice ignores earlier results");
                 windowsSearch = null;
                 using (var holdOptional = new ManualResetEventSlim())
                 {
@@ -622,7 +630,7 @@ public partial class MainWindow
                 Check(tab == 2 && visible.SequenceEqual([choice]), "Review shows the optional update");
                 tab = 0;
             }
-            finally { (searchWindows, windowsRetries, windowsLimit, windowsSearch) = (realSearch, realRetries, realLimit, null); }
+            finally { (searchWindows, windowsRetries, windowsLimit, windowsSearch, outdatedSearch, lastOptional) = (realSearch, realRetries, realLimit, null, null, Task.CompletedTask); }
             Note("Optional Windows updates and repeated verification tests passed");
             Note("Batch warning, totals, retry and restart tests passed");
         }

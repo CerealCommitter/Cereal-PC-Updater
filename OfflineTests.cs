@@ -221,7 +221,7 @@ public partial class MainWindow
         {
             var machine = Machine();
             int request = 0;
-            try { Asrock.Check(machine, _ => pages[request++] is var page && page == "offline" ? Task.FromException<string>(new System.Net.Http.HttpRequestException(page)) : Task.FromResult(page), TimeSpan.Zero).GetAwaiter().GetResult(); }
+            try { Task.Run(() => Asrock.Check(machine, _ => pages[request++] is var page && page == "offline" ? Task.FromException<string>(new System.Net.Http.HttpRequestException(page)) : Task.FromResult(page), TimeSpan.Zero)).GetAwaiter().GetResult(); }
             catch (Exception ex) when (request == 2) { return ex.Message; }
             return $"{machine[1].PublisherVersion} {machine[1].State} {request}";
         }
