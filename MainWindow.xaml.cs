@@ -31,6 +31,9 @@ public partial class MainWindow : Window
     bool? showLaunchers;
     string lastSuccess = "";
 
+    // Overview has six tabs, so they sit closer together in a narrow window.
+    Thickness TabPadding => group != 0 ? new(10, 8, 10, 8) : ActualWidth < 1120 ? new(4, 8, 4, 8) : new(7, 8, 7, 8);
+
     void LayoutLaunchers()
     {
         bool showMachine = ActualHeight >= 730;
@@ -38,6 +41,7 @@ public partial class MainWindow : Window
         BrandLogo.Height = Math.Clamp(ActualHeight - (showMachine ? 668 : 606), 52, 134);
         foreach (var link in Nav.Children.OfType<Button>().Concat(Tools.Children.OfType<Button>()))
             link.Padding = SidebarPadding;
+        foreach (Button link in Tabs.Children) link.Padding = TabPadding;
         bool expanded = showLaunchers ?? ActualHeight >= 790;
         LauncherCards.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
         LauncherCards.MaxHeight = Math.Clamp(ActualHeight - 530, 120, 350);
@@ -259,7 +263,7 @@ public partial class MainWindow : Window
         {
             int n = Tabs.Children.Count;
             var b = Btn(label, () => { tab = n; Menu(); Filter(); });
-            b.Padding = new Thickness(group == 0 ? 7 : 10, 8, group == 0 ? 7 : 10, 8);
+            b.Padding = TabPadding;
             b.Background = n == tab ? ColorOf("#EEEDFF") : Brushes.Transparent;
             b.Foreground = ColorOf(n == tab ? "#5143D8" : "#66738D");
             b.BorderBrush = Brushes.Transparent;
@@ -304,7 +308,7 @@ public partial class MainWindow : Window
         }
         else Table.ItemsSource = visible = new(matches);
         Empty.Text = visible.Count > 0 ? "" : busy ? "Scanning…" : Query.Text != "" ? "No matching items" :
-            group == 0 && tab == WindowsTab ? "No pending Windows updates" :
+            group == 0 && tab == WindowsTab ? problems.Contains(windowsPages) ? "Windows check incomplete. See Activity." : "No pending Windows updates" :
             tab == LauncherTab ? "No pending launcher updates" :
             tab == GameUpdatesTab || (GamesView && tab == 1) ? "No pending game updates" : "No matching items";
         Selection();
@@ -448,7 +452,8 @@ public partial class MainWindow : Window
         int games = items.Count(IsGameUpdate), launchers = items.Count(IsLauncherUpdate);
         bool hasStoreUpdates = games + launchers > 0;
         string shortcut = games > 0 ? "View game updates" : "View launcher updates";
-        string breakdown = string.Join("   •   ", new[] { (Count: items.Count(IsWindowsUpdate), Kind: "Windows"), (Count: games, Kind: "game"), (Count: launchers, Kind: "launcher") }
+        int windows = items.Count(IsWindowsUpdate);
+        string breakdown = string.Join("   •   ", new[] { (Count: games, Kind: "game"), (Count: launchers, Kind: "launcher") }
             .Where(x => x.Count > 0).Select(x => UpdateCount(x.Count, x.Kind)));
         int issues = GamesView ? GameProblemCount : ProblemCount;
         var when = GamesView ? gameTime : pcTime;
@@ -459,13 +464,15 @@ public partial class MainWindow : Window
         else
         {
             var scope = group == 0 ? "PC" : groups[group];
-            var detail = $"{review} to handle manually" + (group == 0 && breakdown != "" ? "   •   " + breakdown : "") +
-                (issues > 0 ? "   •   Check incomplete" : "");
+            string incomplete = issues > 0 ? "Check incomplete   •   " : "";
+            // Windows updates are already counted as automatic or manual.
+            var detail = incomplete + $"{review} manual" + (group == 0 && windows > 0 ? $"   •   Includes {windows} from Windows" : "") +
+                (group == 0 && breakdown != "" ? "   •   " + breakdown : "");
             if (n > 0)
                 Status($"{n} automatic update{(n == 1 ? "" : "s")}", detail,
                     group == 0 ? $"Update all on PC ({n})" : $"Update {scope} ({n})", false);
             else if (group == 0 && hasStoreUpdates)
-                Status("Updates available", breakdown, shortcut, false);
+                Status("Updates available", detail, shortcut, false);
             else Status(issues > 0 ? "Scan incomplete" : "No automatic updates found", detail,
                 review > 0 ? "View manual items" : "Scan again", false);
             if (group == 0 && hasStoreUpdates && n > 0)

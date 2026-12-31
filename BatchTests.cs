@@ -623,15 +623,48 @@ public partial class MainWindow
                 var unconfirmed = new Entry { Group = "Windows", Name = "Unconfirmed patch", UpdateId = "f.1", Target = "KB5", State = "Update" };
                 Scanner.Unconfirmed(unconfirmed, "Unconfirmed.");
                 items = [choice, standard, driver, unconfirmed, new() { Group = "Applications", Name = "Sample app", Package = "Sample.App", Target = "2.0" }, new() { Group = "Windows", Name = "KB1", Current = "KB1" }];
-                tab = WindowsTab;
                 ShowSummary();
-                Check(visible.ToHashSet().SetEquals([choice, standard, driver]) && TabLabels()[WindowsTab] == "Windows  3" && Description.Text.Contains("3 Windows updates") && !Description.Text.Contains("0 game"),
+                Tabs.Children[WindowsTab].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(visible.ToHashSet().SetEquals([choice, standard, driver]) && TabLabels()[WindowsTab] == "Windows  3" && Description.Text == "2 manual   •   Includes 3 from Windows",
                     "Overview lists pending Windows updates");
                 captureView("windows-tab.local.png", (FrameworkElement)Content);
+                SelectAll.IsChecked = true;
+                SelectVisible(SelectAll, new RoutedEventArgs());
+                Check(!choice.Chosen && standard.Chosen && driver.Chosen && Selected.IsVisible && Equals(Selected.Content, "Update selected (2)"), "Select standard updates on the Windows tab");
+                SelectAll.IsChecked = false;
+                SelectVisible(SelectAll, new RoutedEventArgs());
+                items = [];
+                ShowSummary();
+                Check(Empty.Text == "No pending Windows updates", "Empty Windows tab");
+                Issue("Windows Update", new Exception("Offline"), windowsPages);
+                ShowSummary();
+                Check(Empty.Text.StartsWith("Windows check incomplete") && Description.Text.StartsWith("Check incomplete"), "The Windows tab reports a failed check");
+                problems.Clear();
+                group = 5;
+                Check(TabLabels() is ["All games", _, "Review  0"], "Games keeps Review");
+                group = 0;
+                // Double-digit counts at the minimum width stay on one row.
+                items = [.. Enumerable.Range(0, 28).SelectMany(i => new Entry[]
+                {
+                    new() { Group = "Windows", Name = "Patch", UpdateId = "x." + i, Target = "KB" },
+                    new() { Group = "Windows", Name = "Patch", UpdateId = "y." + i, Target = "KB", Optional = true },
+                    new() { Group = "Games", Store = "Steam", IsClient = true, LauncherUpdate = true, Name = "Client" },
+                    new() { Group = "Games", Store = "Steam", LauncherUpdate = true, State = "Pending", Name = "Game" }
+                })];
+                double normalWidth = Width;
+                ShowSummary();
+                Width = MinWidth;
+                await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+                UpdateLayout();
+                Check(Table.Columns.Sum(x => x.ActualWidth) <= Table.ActualWidth, "Table columns fit at the minimum width");
+                Check(Tabs.Children.Cast<Button>().Select(x => x.TranslatePoint(new Point(), Tabs).Y).Distinct().Count() == 1, "Overview tabs fit at the minimum width");
+                captureView("narrow-tabs.local.png", (FrameworkElement)Content);
+                Width = normalWidth;
+                UpdateLayout();
                 tab = 0;
                 items = [choice];
                 ShowSummary();
-                Check(!SelectAll.IsEnabled && Equals(Action.Content, "View manual items") && TabLabels()[2] == "Manual  1" && Description.Text.Contains("1 to handle manually"), "An optional update alone is manual");
+                Check(!SelectAll.IsEnabled && Equals(Action.Content, "View manual items") && TabLabels()[2] == "Manual  1" && Description.Text.Contains("1 manual"), "An optional update alone is manual");
                 choice.Chosen = true;
                 Selection();
                 Check(SelectAll is { IsEnabled: true, IsChecked: true } && Selected.IsEnabled && Equals(Selected.Content, "Update selected (1)"), "A ticked optional update can be cleared");
@@ -639,7 +672,7 @@ public partial class MainWindow
                 SelectVisible(SelectAll, new RoutedEventArgs());
                 Check(!choice.Chosen && !SelectAll.IsEnabled, "Clear a ticked optional update");
                 ActionClick(Action, new RoutedEventArgs());
-                Check(tab == 2 && visible.SequenceEqual([choice]), "Review shows the optional update");
+                Check(tab == 2 && visible.SequenceEqual([choice]), "Manual shows the optional update");
                 tab = 0;
             }
             finally { (searchWindows, windowsRetries, windowsLimit, windowsSearch, outdatedSearch, lastOptional) = (realSearch, realRetries, realLimit, null, null, Task.CompletedTask); }

@@ -16,7 +16,7 @@ public partial class MainWindow
             rows.Add(new Entry { Group = "Applications", Name = name, Current = current, Target = latest, State = "Update" });
         rows.Add(new Entry { Group = "Applications", Name = "Microsoft.GamingApp", Current = "1.2.3" });
         rows.Add(new Entry { Group = "Applications", Name = "Ubisoft Connect", Current = "2.0" });
-        rows.Add(new Entry { Group = "Windows", Name = "Windows cumulative update", State = "Update", Target = "KB00001" });
+        rows.Add(new Entry { Group = "Windows", Name = "Windows cumulative update", State = "Update", Target = "KB00001", UpdateId = "sample.1" });
         rows.Add(new Entry { Group = "Hardware", Name = "Example board", State = "Review" });
         rows.Add(new Entry { Group = "Drivers", Name = "Display adapter", State = "Checked" });
         foreach (var store in new[] { "Steam", "Epic" })
