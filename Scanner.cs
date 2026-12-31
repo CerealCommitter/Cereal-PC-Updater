@@ -83,10 +83,10 @@ public sealed class Entry : System.ComponentModel.INotifyPropertyChanged
     public bool CanOpenStore => ClientUpdate || StoreDetected && (LauncherUpdate || NeedsReview || IsClient);
     internal bool AwaitingCheck { get; set; }
     public bool Ready => !AwaitingCheck && Target.Length > 0 && Group != "Games" && !LauncherInstaller;
-    public string VersionText(string version) => version.Length == 0 ? "—" : Store == "Steam" ? "Build " + version : version;
+    public string VersionText(string version) => version.Length == 0 ? "—" : Store == "Steam" ? "Build " + version : Nvidia.DriverNumber(this, version) ?? version;
     public bool Chosen { get; set; }
     public string Installed => (AwaitingCheck && Current != "" ? "Last known " : "") + VersionText(Current);
-    public string Latest => AwaitingCheck ? Target : EpicUpgradeOffered ? "EGLv2" : Ready && (ClientRelease == null || PublisherVersion == "") ? Target : ClientRelease?.Version ??
+    public string Latest => AwaitingCheck ? Nvidia.DriverNumber(this, Target) ?? Target : EpicUpgradeOffered ? "EGLv2" : Ready && (ClientRelease == null || PublisherVersion == "") ? VersionText(Target) : ClientRelease?.Version ??
         (Store == "Steam" && LauncherUpdate && PublisherVersion == "" ? "Not reported" : VersionText(PublisherVersion));
     public string Subtitle => DownloadProgress != "" ? $"Steam  ·  {DownloadProgress}" : Policy != "" ? Store + "  ·  " + Policy : string.IsNullOrWhiteSpace(Maker) ? Group : Maker;
     public string Glyph => Group switch { "Games" => "\uE7FC", "Windows" => "\uE950", "Hardware" => "\uE7F4", "Drivers" => "\uE950", _ => "\uECAA" };

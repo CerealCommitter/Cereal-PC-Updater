@@ -260,7 +260,7 @@ public partial class MainWindow : Window
             GameUpdatesTab => IsGameUpdate(x),
             _ => true
         }) &&
-            $"{x.Name} {x.Maker} {x.Current} {x.Package} {x.Target} {x.Group} {x.State} {x.DisplayState} {x.Policy} {x.PublisherVersion}".Contains(Query.Text.Trim(), StringComparison.OrdinalIgnoreCase))
+            $"{x.Name} {x.Maker} {x.Current} {x.Installed} {x.Package} {x.Target} {x.Group} {x.State} {x.DisplayState} {x.Policy} {x.PublisherVersion}".Contains(Query.Text.Trim(), StringComparison.OrdinalIgnoreCase))
             .OrderByDescending(x => x.Ready).ThenByDescending(x => x.LauncherUpdate || x.ClientUpdate).ThenByDescending(x => x.IsClient)
             .ThenByDescending(x => x.NeedsReview).ThenBy(x => x.Name).ToList();
         if (incremental)
@@ -578,7 +578,7 @@ public partial class MainWindow : Window
     {
         string caution = "Save your work first. Installers may close apps, require a restart or need a new license." +
             (lastResults == null ? "" : "\nStarting this update will replace the previous results window. Its summary stays in Activity.");
-        static string DescriptionOf(Entry x) => $"{x.Name}   •   {x.Installed} → {x.Target}\n{(x.Package != "" ? x.Package : x.Source.Split('\n')[0])}";
+        static string DescriptionOf(Entry x) => $"{x.Name}   •   {x.Installed} → {x.VersionText(x.Target)}\n{(x.Package != "" ? x.Package : x.Source.Split('\n')[0])}";
         if (batch.Count == 1)
             return Dialog("Confirm updates", PanelText(caution + "\n\n" + DescriptionOf(batch[0]) +
                 (batch[0].NeedsAdmin ? "\nAdministrator approval required." : "")), "Install update");
@@ -709,7 +709,7 @@ public partial class MainWindow : Window
                     }
                     succeeded.Add(entry);
                     view.Installed(entry);
-                    Note($"Installer completed • {entry.Name} {entry.Target}");
+                    Note($"Installer completed • {entry.Name} {entry.VersionText(entry.Target)}");
                 }
                 catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
                 {
@@ -951,8 +951,9 @@ public partial class MainWindow : Window
     {
         var panel = new StackPanel();
         string release = x.Group == "Games" || x.ClientRelease != null ? "" : $"\nPublisher release     {(x.PublisherVersion == "" ? "—" : x.PublisherVersion)}";
+        string windows = Nvidia.DriverNumber(x, x.Current) == null ? "" : $"\nWindows driver version     {x.Current}";
         string available = x.Ready && x.PublisherVersion == "" ? "Available" : x.ClientRelease?.Label ?? "Available";
-        panel.Children.Add(PanelText($"{x.Name}\n{x.Group}   •   {x.Subtitle}\nStatus     {x.DisplayState}\n\nInstalled     {x.Installed}\n{available}     {x.Latest}{release}\n\n{x.Source}\n{x.Key}"));
+        panel.Children.Add(PanelText($"{x.Name}\n{x.Group}   •   {x.Subtitle}\nStatus     {x.DisplayState}\n\nInstalled     {x.Installed}{windows}\n{available}     {x.Latest}{release}\n\n{x.Source}\n{x.Key}"));
         if (x.ClientRelease != null)
             panel.Children.Add(Btn(LauncherVersions.Xbox(x) ? "Open Microsoft Store" : "Open Ubisoft Connect", () => OpenPublisher(x)));
         if (x.StoreDetected)

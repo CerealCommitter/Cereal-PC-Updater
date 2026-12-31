@@ -7,6 +7,13 @@ namespace ComputerUpdater;
 static class Nvidia
 {
     static readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(18) };
+    // Windows stores 32.0.16.2101 for the driver NVIDIA calls 621.01: the last five digits hold NVIDIA's number.
+    internal static string? DriverNumber(Entry entry, string version)
+    {
+        if (entry.Group is not ("Drivers" or "Hardware") || !Regex.IsMatch(entry.Name, @"^NVIDIA (GeForce|RTX|GTX|Quadro|TITAN|Tesla|NVS)\b|^NVIDIA\b.*\bDisplay\b", RegexOptions.IgnoreCase)) return null;
+        var match = Regex.Match(version, @"^\d{2}\.\d{1,2}\.1(\d)\.(\d{1,4})$");
+        return match.Success ? (match.Groups[1].Value + match.Groups[2].Value.PadLeft(4, '0')).Insert(3, ".") : null;
+    }
     public static async Task Check(List<Entry> list)
     {
         if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000)) return;
@@ -22,14 +29,11 @@ static class Nvidia
             var html = await http.GetStringAsync(url);
             var match = Regex.Match(html, @"driverResults.aspx/(\d+)/en-us'>GeForce Game Ready Driver.{0,300}?<td[^>]*>(\d{3}\.\d{2})</td>", RegexOptions.Singleline, TimeSpan.FromSeconds(1));
             if (!match.Success) throw new Exception("Could not verify a Game Ready release for " + card.Name);
-            var v = Version.Parse(card.Current);
-            if (v.Build < 0 || v.Revision < 0 || v.Revision > 9999) continue;
-            var digits = $"{v.Build % 10}{v.Revision:D4}";
-            var installed = Version.Parse(digits.Insert(3, "."));
+            if (DriverNumber(card, card.Current) is not string installed) continue;
             card.PublisherVersion = match.Groups[2].Value;
             card.Help = "https://www.nvidia.com/en-us/drivers/details/" + match.Groups[1].Value + "/";
             card.Source = $"NVIDIA Game Ready (WHQL) • installed {installed}\nCheck your driver channel before installing. Studio releases may differ.";
-            card.State = Version.Parse(card.PublisherVersion) > installed ? "Review" : "Checked";
+            card.State = Version.Parse(card.PublisherVersion) > Version.Parse(installed) ? "Review" : "Checked";
         }
     }
 }
