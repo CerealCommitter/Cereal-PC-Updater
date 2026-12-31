@@ -139,8 +139,11 @@ internal static partial class GameStores
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // Epic is replacing this part.
             }
             if (settled) continue;
+            bool overridden = pinned.Emergency || pinned.Developer;
             if (decision == null)
             {
+                // With an override, neither the settings nor an older session say which version Epic wants.
+                if (overridden) { settled = true; continue; }
                 // The log of a long session loses its start. Older sessions count only when Epic's settings are missing too.
                 if (target == null) continue;
                 decision = target;
@@ -149,7 +152,7 @@ internal static partial class GameStores
             {
                 // Epic logs a decision when its settings change, so both should agree. If not, newer settings can switch updates off
                 // or name a newer version, but they never hide an update that the log reported.
-                if (decided == wanted.Version ? polled > confirmed : !pinned.Emergency && !pinned.Developer && (wanted.Version == null || Newer(wanted.Version, decided))) decision = target;
+                if (decided == wanted.Version ? polled > confirmed : !overridden && (wanted.Version == null || Newer(wanted.Version, decided))) decision = target;
             }
             Settle(decision.Value);
         }

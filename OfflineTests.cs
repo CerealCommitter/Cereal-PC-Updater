@@ -137,6 +137,9 @@ public partial class MainWindow
             string pinned = recent.AddMinutes(-61).ToUniversalTime().ToString("O") + " INFO " + pin + "\n" + Decision(recent.AddMinutes(-60), "0.139.0+hash");
             check(Target("0.140.0+next", recent, pinned).client.State == "Checked" && Target("0.140.0+next", recent, pinned, "disabled").client.State == "Checked" &&
                 Target("0.140.0+next", recent, pinned.Replace("=true", "=false").Replace(":true", ":false")).client.State == "Pending", "EGLv2 override");
+            string marker = pinned.Split('\n')[0];
+            check(Target("0.140.0+next", recent, marker).client is { State: "Check Epic", LauncherUpdate: false } &&
+                Target("0.140.0+next", recent, marker.Replace("=true", "=false").Replace(":true", ":false")).client.State == "Pending", "EGLv2 override without a decision");
         }
         check(Target("0.139.0+hash", recent, current.Replace("Download.UpdateCheckUpToDate", "UpdateCheck.CompletedGame")).game.State == "Check Epic", "EGLv2 unrelated event");
         check(Target("0.139.0+hash", recent, Decision(recent.AddMinutes(5), "", "disabled") + " {\"ldReady\":false}").client.State == "Checked", "EGLv2 settings not loaded yet");
