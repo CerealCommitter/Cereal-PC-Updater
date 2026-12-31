@@ -204,6 +204,19 @@ public partial class MainWindow
         offer.Target = "32.0.16.2205";
         Scanner.Unconfirmed(offer, "Unconfirmed.");
         check(offer.Source.Contains("Last known version: 621.01. Requested: 622.05."), "Unconfirmed NVIDIA driver");
+        Entry Offered(string id) => new() { Group = "Windows", Name = id, UpdateId = id, Target = "KB1", State = "Update" };
+        var windows = WindowsUpdates.Combine(filter => filter == "" ? [Offered("a.1")] :
+            filter == " and DeploymentAction='OptionalInstallation'" ? [Offered("a.1"), Offered("b.1")] : throw new Exception(filter));
+        check(windows is { OptionalProblem: "", Updates: [{ UpdateId: "a.1", Automatic: true, NeedsReview: false }, { UpdateId: "b.1", Ready: true, Automatic: false, NeedsReview: true, DisplayState: "Optional" }] },
+            "Optional Windows updates");
+        check(WindowsUpdates.Combine(filter => filter == "" ? [Offered("a.1")] : throw new Exception("offline")) is { OptionalProblem: "offline", Updates.Count: 1 },
+            "A failed optional search keeps the other updates");
+        try { WindowsUpdates.Combine(_ => throw new Exception("offline")); check(false, "A failed Windows search must be reported"); }
+        catch (Exception ex) when (ex.Message == "offline") { }
+        var lookups = new List<string>();
+        int Lookup(bool optional) => WindowsUpdates.Find(filter => { lookups.Add(filter); return filter.Contains("OptionalInstallation") == optional ? 1 : 0; }, x => x, Guid.Empty, 7);
+        check(Lookup(false) == 1 && lookups.Count == 1 && Lookup(true) == 1 && lookups.Count == 3 &&
+            lookups.All(x => x.StartsWith($" and UpdateID='{Guid.Empty:D}' and RevisionNumber=7")), "Find an optional update before installing");
         string Device(string name, string key, string version, string group = "Drivers") => new Entry { Group = group, Name = name, Key = key, Current = version }.Installed;
         check(Device("NVIDIA T1000", @"PCI\VEN_10DE&DEV_1FB0", "32.0.16.2101") == "621.01" && Device("NVIDIA A100", "GPU", "32.0.16.2101", "Hardware") == "621.01" &&
             Device("NVIDIA USB Type-C Port Policy Controller", @"PCI\VEN_10DE&DEV_1AD9", "1.52.831.832") == "1.52.831.832" &&

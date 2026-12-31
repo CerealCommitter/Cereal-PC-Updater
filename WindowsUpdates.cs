@@ -19,8 +19,13 @@ public sealed class UpdateCallback : IUpdateCallback
     public void Invoke(object job, object args) { }
 }
 
+// OptionalProblem is set when the optional search failed, so its updates are unknown.
+sealed record WindowsOffers(List<Entry> Updates, string OptionalProblem = "");
+
 static class WindowsUpdates
 {
+    // Windows leaves these out unless they are requested by name.
+    const string Optional = " and DeploymentAction='OptionalInstallation'";
     static dynamic Create(string progId) => Activator.CreateInstance(Type.GetTypeFromProgID(progId, true)!)!;
     static dynamic Search(dynamic session, string filter)
     {
@@ -30,9 +35,35 @@ static class WindowsUpdates
         if ((int)result.ResultCode != 2) throw new Exception("Windows Update search incomplete.");
         return result.Updates;
     }
-    public static List<Entry> Check()
+    public static WindowsOffers Check()
     {
-        dynamic updates = Search(Create("Microsoft.Update.Session"), "");
+        dynamic session = Create("Microsoft.Update.Session");
+        return Combine(filter => Read(Search(session, filter)));
+    }
+    internal static WindowsOffers Combine(Func<string, List<Entry>> search)
+    {
+        var found = search("");
+        try
+        {
+            foreach (var row in search(Optional).Where(x => found.All(y => y.UpdateId != x.UpdateId)))
+            {
+                row.Optional = true;
+                row.State = "Optional";
+                found.Add(row);
+            }
+            return new(found);
+        }
+        catch (Exception ex) { return new(found, ex.Message); }
+    }
+    // A pinned optional update is also left out of the standard search.
+    internal static T Find<T>(Func<string, T> search, Func<T, int> count, Guid id, int revision)
+    {
+        string pin = $" and UpdateID='{id:D}' and RevisionNumber={revision}";
+        var result = search(pin);
+        return count(result) == 0 ? search(pin + Optional) : result;
+    }
+    static List<Entry> Read(dynamic updates)
+    {
         var found = new List<Entry>();
         for (int i = 0; i < updates.Count; i++)
         {
@@ -188,7 +219,7 @@ static class WindowsUpdates
         dynamic session = Create("Microsoft.Update.Session");
         dynamic installer = session.CreateUpdateInstaller();
         if (installer.RebootRequiredBeforeInstallation) throw new RestartBeforeInstallException();
-        dynamic results = Search(session, $" and UpdateID='{id:D}' and RevisionNumber={rev}");
+        dynamic results = Find<object>(filter => Search(session, filter), x => (int)((dynamic)x).Count, id, rev);
         if (results.Count != 1) throw new Exception("Update no longer applicable. Scan again.");
         dynamic update = results.Item(0);
         if (!update.EulaAccepted)

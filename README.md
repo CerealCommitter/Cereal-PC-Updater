@@ -33,7 +33,7 @@
 | Area | Coverage |
 | --- | --- |
 | Applications | WinGet packages plus selected publisher feeds. Install matching offers or review vendor releases. |
-| Windows and drivers | Applicable updates from Windows Update, with installed versions and patch information where available. |
+| Windows and drivers | Applicable updates from Windows Update, including optional ones marked **Optional**, with installed versions and patch information where available. |
 | Hardware | Local inventory and selected NVIDIA and ASRock release comparisons. Some updates require a manual review. |
 | Games and launchers | Steam and Epic libraries, client status and supported launcher components. Other detected clients include Ubisoft Connect and Xbox. [See game support](docs/guide.md#games). |
 

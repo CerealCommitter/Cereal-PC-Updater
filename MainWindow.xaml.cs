@@ -20,7 +20,9 @@ public partial class MainWindow : Window
     bool GamesView => groups[group] == "Games";
     LegendaryConnection? legendary;
     CancellationTokenSource? skipWindows, skipScopes;
-    Task<List<Entry>>? windowsSearch;
+    Task<WindowsOffers>? windowsSearch;
+    Func<WindowsOffers> checkWindows = WindowsUpdates.Check;
+    TimeSpan[] windowsRetries = [TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(30)];
     bool? showLaunchers;
     string lastSuccess = "";
 
@@ -43,9 +45,9 @@ public partial class MainWindow : Window
         LayoutLaunchers();
     }
 
-    Task<List<Entry>> WindowsSearch()
+    Task<WindowsOffers> WindowsSearch()
     {
-        if (windowsSearch?.IsCompleted != false) windowsSearch = Task.Run(WindowsUpdates.Check);
+        if (windowsSearch?.IsCompleted != false) windowsSearch = Task.Run(checkWindows);
         return windowsSearch;
     }
     int group, tab;
@@ -114,7 +116,7 @@ public partial class MainWindow : Window
                     await RefreshGames();
                 }
                 var liveSummary = offline ? "Offline fixtures" :
-                    $"Live scan • {items.Count(x => x.Ready)} automatic, {UpdateCount(items.Count(IsGameUpdate), "game")}, {UpdateCount(items.Count(IsLauncherUpdate), "launcher")}, {problems} PC issues, {GameProblemCount} launcher issues";
+                    $"Live scan • {items.Count(x => x.Automatic)} automatic, {UpdateCount(items.Count(IsGameUpdate), "game")}, {UpdateCount(items.Count(IsLauncherUpdate), "launcher")}, {problems} PC issues, {GameProblemCount} launcher issues";
                 var scanLines = log.Where(x => x.Contains("Launcher version •") || x.Contains("Steam diagnostics •") ||
                     x.Contains("Additional launcher cards •") || x.Contains("Startup clients •") || x.Contains("Library size") ||
                     x.Contains("Inventory •") || x.Contains("applicable updates") || x.Contains("WinGet •") && x.EndsWith(" upgrades") ||
@@ -238,7 +240,7 @@ public partial class MainWindow : Window
     List<string> TabLabels()
     {
         var category = items.Where(InGroup).ToList();
-        int available = GamesView ? category.Count(IsGameUpdate) : category.Count(x => x.Ready);
+        int available = GamesView ? category.Count(IsGameUpdate) : category.Count(x => x.Automatic);
         var labels = new List<string> { GamesView ? "All games" : "All items", (GamesView ? "Updates" : "Automatic") + $"  {available}", $"Review  {category.Count(x => x.NeedsReview)}" };
         if (group == 0)
         {
@@ -254,7 +256,7 @@ public partial class MainWindow : Window
         Hint.Visibility = Query.Text.Length == 0 ? Visibility.Visible : Visibility.Hidden;
         var matches = items.Where(x => InGroup(x) && (tab switch
         {
-            1 => GamesView ? IsGameUpdate(x) : x.Ready,
+            1 => GamesView ? IsGameUpdate(x) : x.Automatic,
             2 => x.NeedsReview,
             LauncherTab => IsLauncherUpdate(x),
             GameUpdatesTab => IsGameUpdate(x),
@@ -295,13 +297,13 @@ public partial class MainWindow : Window
             Selected.Content = advanced ? $"Update Steam games ({updates.Count})" : "Update individually";
             Selected.IsEnabled = !busy && advanced && updates.Count > 0;
         }
-        SelectAll.IsEnabled = visible.Any(x => x.Ready);
-        SelectAll.IsChecked = SelectAll.IsEnabled && visible.All(x => !x.Ready || x.Chosen);
+        SelectAll.IsEnabled = visible.Any(x => x.Automatic);
+        SelectAll.IsChecked = SelectAll.IsEnabled && visible.All(x => !x.Automatic || x.Chosen);
     }
     void Toggle(object sender, RoutedEventArgs e) => Selection();
     void SelectVisible(object sender, RoutedEventArgs e)
     {
-        foreach (var x in visible.Where(x => x.Ready)) x.Chosen = SelectAll.IsChecked == true;
+        foreach (var x in visible.Where(x => x.Automatic)) x.Chosen = SelectAll.IsChecked == true;
         Table.Items.Refresh(); Selection();
     }
     void Status(string title, string detail, string action, bool working)
@@ -377,10 +379,12 @@ public partial class MainWindow : Window
         {
             skip.Token.ThrowIfCancellationRequested();
             var wu = await windows.WaitAsync(TimeSpan.FromSeconds(120), skip.Token);
-            WindowsUpdates.MatchDrivers(wu, local);
-            local.AddRange(wu);
+            WindowsUpdates.MatchDrivers(wu.Updates, local);
+            local.AddRange(wu.Updates);
             windowsChecked = true;
-            Note($"Windows Update • {wu.Count} applicable updates");
+            int optional = wu.Updates.Count(x => x.Optional);
+            Note($"Windows Update • {wu.Updates.Count - optional} applicable updates, {optional} optional");
+            if (wu.OptionalProblem != "") Issue("Windows Update optional updates", new Exception(wu.OptionalProblem));
         }
         catch (OperationCanceledException) { Issue("Windows Update", new Exception("Check skipped. Scan again to retry.")); }
         catch (TimeoutException) { Issue("Windows Update", new Exception("Search timed out. Scan again to retry.")); }
@@ -400,7 +404,7 @@ public partial class MainWindow : Window
 
     void ShowSummary(bool steamOnly = false)
     {
-        int n = items.Count(x => x.Ready && InGroup(x));
+        int n = items.Count(x => x.Automatic && InGroup(x));
         int review = items.Count(x => x.NeedsReview && InGroup(x));
         int games = items.Count(IsGameUpdate), launchers = items.Count(IsLauncherUpdate);
         bool hasStoreUpdates = games + launchers > 0;
@@ -481,7 +485,7 @@ public partial class MainWindow : Window
             return;
         }
         if (busy || GamesView) return;
-        var automatic = items.Where(x => InGroup(x) && x.Ready).ToList();
+        var automatic = items.Where(x => InGroup(x) && x.Automatic).ToList();
         if (automatic.Count > 0) Apply(automatic);
         else if (group == 0 && (items.Any(IsGameUpdate) || items.Any(IsLauncherUpdate))) ViewStoreUpdates(sender, e);
         else if (items.Any(x => InGroup(x) && x.NeedsReview)) { tab = 2; Query.Clear(); Menu(); Filter(); }
@@ -578,7 +582,7 @@ public partial class MainWindow : Window
     {
         string caution = "Save your work first. Installers may close apps, require a restart or need a new license." +
             (lastResults == null ? "" : "\nStarting this update will replace the previous results window. Its summary stays in Activity.");
-        static string DescriptionOf(Entry x) => $"{x.Name}   •   {x.Installed} → {x.VersionText(x.Target)}\n{(x.Package != "" ? x.Package : x.Source.Split('\n')[0])}";
+        static string DescriptionOf(Entry x) => $"{x.Name}{(x.Optional ? "   •   Optional" : "")}   •   {x.Installed} → {x.VersionText(x.Target)}\n{(x.Package != "" ? x.Package : x.Source.Split('\n')[0])}";
         if (batch.Count == 1)
             return Dialog("Confirm updates", PanelText(caution + "\n\n" + DescriptionOf(batch[0]) +
                 (batch[0].NeedsAdmin ? "\nAdministrator approval required." : "")), "Install update");
@@ -796,23 +800,17 @@ public partial class MainWindow : Window
             var patches = pending.Where(x => x.UpdateId != "").ToList();
             if (patches.Count > 0)
             {
-                List<Entry>? offers = null;
-                try
-                {
-                    lifetime.Token.ThrowIfCancellationRequested();
-                    if (windowsSearch?.IsCompleted == false) throw new InvalidOperationException("Previous search is still running.");
-                    offers = await WindowsSearch().WaitAsync(TimeSpan.FromSeconds(120), lifetime.Token);
-                }
-                catch (Exception ex) { Note("Windows verification • " + ex.Message, true); }
+                var unconfirmed = await VerifyWindows(patches, lifetime.Token);
                 foreach (var update in patches)
                 {
-                    if (offers == null) Review(update, "Windows Update could not confirm the result. Scan again.");
-                    else if (offers.Any(x => x.UpdateId == update.UpdateId)) Review(update, "Windows Update still lists this offer. Scan again.");
-                    else
+                    if (unconfirmed.TryGetValue(update, out var reason))
                     {
-                        items.Remove(update);
-                        view.Verified(update);
+                        Review(update, reason);
+                        Note($"Unconfirmed • {update.Name} • {reason}", true);
+                        continue;
                     }
+                    items.Remove(update);
+                    view.Verified(update);
                 }
             }
         }
@@ -829,6 +827,49 @@ public partial class MainWindow : Window
             lastResults = view;
             view.Finish(blocked || restart.Count > 0, uncertainInstaller);
             ShowSummary();
+        }
+    }
+    // A driver install can drop the network, and Windows can list an installed update a little longer.
+    // Returns the updates that stay unconfirmed, with the reason.
+    async Task<Dictionary<Entry, string>> VerifyWindows(List<Entry> patches, CancellationToken token)
+    {
+        var open = patches.ToDictionary(x => x, _ => "Windows Update could not confirm the result. Scan again.");
+        var limit = TimeSpan.FromSeconds(120);
+        try
+        {
+            // A search from before the installation can't confirm it.
+            if (windowsSearch is { IsCompleted: false } earlier)
+                await ((Task)earlier).WaitAsync(limit, token).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
+            token.ThrowIfCancellationRequested();
+            if (windowsSearch?.IsCompleted == false) throw new TimeoutException("The previous search is still running.");
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    var offers = await WindowsSearch().WaitAsync(limit, token);
+                    foreach (var update in open.Keys.ToList())
+                    {
+                        if (offers.Updates.Any(x => x.UpdateId == update.UpdateId))
+                            open[update] = "Windows reported success but still lists this update. Restart Windows, then scan again.";
+                        else if (update.Optional && offers.OptionalProblem != "")
+                            open[update] = "Windows Update could not confirm the result. Scan again.";
+                        else open.Remove(update);
+                    }
+                    if (offers.OptionalProblem != "") Note("Windows verification • " + offers.OptionalProblem);
+                }
+                catch (Exception ex) when (ex is not (OperationCanceledException or TimeoutException))
+                {
+                    Note("Windows verification • " + ex.Message);
+                }
+                if (open.Count == 0 || attempt == windowsRetries.Length) return open;
+                Note($"Windows verification • checking again in {windowsRetries[attempt].TotalSeconds:N0}s");
+                await Task.Delay(windowsRetries[attempt], token);
+            }
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or TimeoutException)
+        {
+            Note("Windows verification • " + ex.Message);
+            return open;
         }
     }
     static TextBlock PanelText(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap, LineHeight = 22, Margin = new Thickness(0, 0, 8, 12), Foreground = ColorOf("#495976") };
@@ -937,6 +978,7 @@ public partial class MainWindow : Window
         "Update   •   An installable version was listed by WinGet or Windows Update. Overview covers the whole PC. Category buttons cover that category, including filtered rows. Selected updates can span categories.\n\n" +
         "Checked   •   No newer release was reported by the matched source. This does not guarantee the latest release.\n\n" +
         "Review   •   A publisher lists a newer build or the installed version is uncertain. Check the app’s own updater.\n\n" +
+        "Optional   •   Windows offers this update without installing it automatically. Update all leaves it out. Install it from its own row or select it.\n\n" +
         "Inventory   •   Local record only. Windows Update searches the PC for applicable patches, drivers and firmware. Offers appear as separate rows. Check the manufacturer for other BIOS and driver releases.\n\n" +
         "Games   •   Xbox uses the public Microsoft Store listing. Ubisoft Connect uses publisher metadata and downloaded patches. Steam components can have content updates with the same build number. Startup checks the Steam client against Valve’s stable release. Game update flags are local. Open Steam before refreshing. Epic reads classic and EGLv2 installations and recent launcher checks. Legendary can compare unmatched games. Steam Update asks to enable Advanced Steam Integration and queues the selected game. Epic Update only tries the selected game’s launcher button. Update and play may launch the game. PC updates exclude games.\n\n" +
         "Direct stable feeds cover supported Chrome, Firefox, PowerShell, PowerToys, GitHub CLI and uv installations. Windows 11 GeForce checks use NVIDIA Game Ready releases for exact model matches. Supported ASRock boards are checked against ASRock BIOS listings. WinGet uses a community catalog. Double-click a row for sources."));
@@ -966,6 +1008,7 @@ public partial class MainWindow : Window
         if (x.Help != "") panel.Children.Add(Btn(x.Key == "BIOS" ? "View BIOS at ASRock" : "View release at NVIDIA", () => Open(x.Help)));
         if (x.Package.StartsWith("Google.Chrome")) panel.Children.Add(Btn("Open Chrome update instructions", () => Open("https://support.google.com/chrome/answer/95414")));
         if (x.Group is "Windows" or "Drivers" or "Hardware") panel.Children.Add(Btn("Open Windows Update", () => Open("ms-settings:windowsupdate")));
+        if (x.Optional) panel.Children.Add(PanelText("Windows offers this as an optional update. Update all leaves it out. Install it if you need what it fixes."));
         bool canInstall = x.Ready && !busy;
         bool canRequest = !busy && GameUpdates.Eligible(x);
         if (!Dialog("Item details", panel, canInstall ? "Update" : canRequest ? x.GameButton : null)) return;

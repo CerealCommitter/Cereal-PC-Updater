@@ -21,10 +21,10 @@ static class Program
                 var items = Scanner.Local().GetAwaiter().GetResult();
                 Scanner.Merge(items, Scanner.Catalog().GetAwaiter().GetResult());
                 var issues = Scanner.Publishers(items).GetAwaiter().GetResult();
-                File.WriteAllLines("scan.local.txt", new[] { $"{items.Count} records, {items.Count(x => x.Ready)} upgrades" }
+                File.WriteAllLines("scan.local.txt", new[] { $"{items.Count} records, {items.Count(x => x.Automatic)} upgrades" }
                     .Concat(items.Where(x => x.PublisherVersion != "").Select(x => x.Name + " " + x.PublisherVersion)).Concat(issues));
                 var updates = WindowsUpdates.Check();
-                File.AppendAllText("scan.local.txt", $"{updates.Count} Windows updates");
+                File.AppendAllText("scan.local.txt", $"{updates.Updates.Count} Windows updates{(updates.OptionalProblem == "" ? "" : ", optional check failed: " + updates.OptionalProblem)}");
                 return 0;
             }
             return new Application().Run(new MainWindow(args.Contains("--capture") || args.Contains("--test"), args.Contains("--test")));

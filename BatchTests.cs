@@ -411,6 +411,58 @@ public partial class MainWindow
                 "Stop waiting must detach safely");
             stuck.SetResult(false);
             view.Window.Close();
+            var (realCheck, realRetries) = (checkWindows, windowsRetries);
+            try
+            {
+                windowsRetries = [TimeSpan.Zero, TimeSpan.Zero];
+                async Task<(bool Verified, int Searches, string Text)> Confirm(bool optional, params Func<Entry, WindowsOffers>[] answers)
+                {
+                    var update = new Entry { Group = "Windows", Name = "Sample patch", UpdateId = "a.1", Target = "KB1", Optional = optional, State = optional ? "Optional" : "Update" };
+                    items = [update];
+                    int searches = 0;
+                    checkWindows = () => answers[Math.Min(searches++, answers.Length - 1)](update);
+                    await RunUpdates([update], (_, _) => Task.FromResult(false), () => Task.FromResult(catalog));
+                    lastResults!.Window.UpdateLayout();
+                    var text = Body(lastResults.Window);
+                    lastResults.Window.Close();
+                    return (items.Count == 0 && text.Contains("1 verified"), searches, text);
+                }
+                WindowsOffers Offline(Entry _) => throw new Exception("Network unavailable");
+                WindowsOffers Listed(Entry x) => new([x]);
+                WindowsOffers Gone(Entry _) => new([]);
+                WindowsOffers Partial(Entry _) => new([], "Optional search failed");
+                Check(await Confirm(false, Gone) is (true, 1, _), "Verify a Windows update once");
+                Check(await Confirm(false, Offline, Listed, Gone) is (true, 3, _), "Verify again after a dropped connection or a late listing");
+                Check(await Confirm(false, Offline) is (false, 3, var failed) && failed.Contains("could not confirm"), "Unconfirmed after every retry");
+                Check(await Confirm(false, Listed) is (false, 3, var listed) && listed.Contains("still lists"), "Still listed after every retry");
+                Check(await Confirm(false, Partial) is (true, 1, _) && await Confirm(true, Partial, Gone) is (true, 2, _) && await Confirm(true, Partial) is (false, 3, _),
+                    "An optional update needs the optional search");
+
+                var earlier = new TaskCompletionSource<WindowsOffers>();
+                windowsSearch = earlier.Task;
+                var waiting = Confirm(false, Gone);
+                Check(!waiting.IsCompleted, "Wait for a search from before the installation");
+                earlier.SetException(new Exception("Old search failed"));
+                Check(await waiting is (true, 1, _), "Search again after the earlier search ends");
+
+                var choice = new Entry { Group = "Windows", Name = "Optional patch", UpdateId = "b.1", Target = "KB2", Optional = true, State = "Optional" };
+                var standard = new Entry { Group = "Windows", Name = "Standard patch", UpdateId = "c.1", Target = "KB3", State = "Update" };
+                items = [choice, standard];
+                (group, tab) = (0, 0);
+                Query.Clear();
+                ShowSummary();
+                SelectAll.IsChecked = true;
+                SelectVisible(SelectAll, new RoutedEventArgs());
+                Check(!choice.Chosen && standard.Chosen && Equals(Action.Content, "Update all on PC (1)"), "Update all and select all leave optional updates out");
+                items = [choice];
+                ShowSummary();
+                Check(!SelectAll.IsEnabled && Equals(Action.Content, "Review items"), "An optional update alone needs review");
+                ActionClick(Action, new RoutedEventArgs());
+                Check(tab == 2 && visible.SequenceEqual([choice]), "Review shows the optional update");
+                tab = 0;
+            }
+            finally { (checkWindows, windowsRetries, windowsSearch) = (realCheck, realRetries, null); }
+            Note("Optional Windows updates and repeated verification tests passed");
             Note("Batch warning, totals, retry and restart tests passed");
         }
         finally

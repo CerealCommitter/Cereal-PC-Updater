@@ -46,6 +46,8 @@ public sealed class Entry : System.ComponentModel.INotifyPropertyChanged
     public string Target { get; set; } = "";
     public string PublisherVersion { get; set; } = "";
     public string UpdateId { get; set; } = "";
+    // Offered by Windows as an optional update. It installs only when picked individually.
+    internal bool Optional { get; set; }
     internal string InstallScope { get; set; } = "";
     internal bool NeedsAdmin => UpdateId != "" || InstallScope == "machine";
     public string Source { get; set; } = "Local inventory";
@@ -71,7 +73,7 @@ public sealed class Entry : System.ComponentModel.INotifyPropertyChanged
     public bool StoreDetected { get; set; }
     public DateTime? LastCheck { get; set; }
     public bool NeedsReview => DisplayState == "Check in app" || State is "Review" or "Check Epic" or "Different build" or "Needs repair"
-        or "Check failed" or "Stale check" or "Incomplete" or "No match" or "Check Steam";
+        or "Check failed" or "Stale check" or "Incomplete" or "No match" or "Check Steam" or "Optional";
     public bool LauncherInstaller => Package.Equals("EpicGames.EpicGamesLauncher", StringComparison.OrdinalIgnoreCase)
         || Package.Equals("Valve.Steam", StringComparison.OrdinalIgnoreCase);
     public string StoreButton => ClientRelease != null ? LauncherVersions.Xbox(this) ? "Open Store" : "Open Ubisoft" : Store == "Steam" ? IsClient ? "Open Steam" : "View in Steam" : IsClient ? "Open Epic" : "Epic library";
@@ -83,6 +85,7 @@ public sealed class Entry : System.ComponentModel.INotifyPropertyChanged
     public bool CanOpenStore => ClientUpdate || StoreDetected && (LauncherUpdate || NeedsReview || IsClient);
     internal bool AwaitingCheck { get; set; }
     public bool Ready => !AwaitingCheck && Target.Length > 0 && Group != "Games" && !LauncherInstaller;
+    internal bool Automatic => Ready && !Optional;
     public string VersionText(string version) => version.Length == 0 ? "—" : Store == "Steam" ? "Build " + version : Nvidia.DriverNumber(this, version) ?? version;
     public bool Chosen { get; set; }
     public string Installed => (AwaitingCheck && Current != "" ? "Last known " : "") + VersionText(Current);
