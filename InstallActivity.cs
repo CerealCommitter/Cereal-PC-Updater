@@ -26,6 +26,8 @@ internal sealed class InstallActivity
     internal void Signal() => Interlocked.Exchange(ref pendingActivity, 1);
     internal bool TakeActivity() => Interlocked.Exchange(ref pendingActivity, 0) != 0;
     bool observed;
+    bool paused;
+    string? stallHint;
 
     // Track descendants, not WinGet's own spinner, pipe traffic or the updater.
     internal Action<int>? Probe(TimeSpan elapsed)
@@ -52,15 +54,22 @@ internal sealed class InstallActivity
     }
 
     internal (string Heading, string Hint, bool Alert) Describe(InstallProgress.Reading reading, TimeSpan now,
-        bool prompt, Func<AppConflict?>? detect = null, bool monitorInstaller = true)
+        bool prompt, Func<AppConflict?>? detect = null, bool monitorInstaller = true, bool competing = false)
     {
-        if (prompt || previous == null || previous.Stage != reading.Stage || previous.Fraction != reading.Fraction ||
-            previous.Received != reading.Received || previous.Url != reading.Url)
-        {
+        var phase = reading.Stage;
+        bool changed = prompt || previous == null || previous.Stage != phase || previous.Fraction != reading.Fraction ||
+            previous.Received != reading.Received || previous.Url != reading.Url;
+        if (changed || paused || competing)
             lastProgress = lastActivity = now;
-        }
+        paused = competing;
         previous = reading;
-        if (TakeActivity()) { observed = true; lastActivity = now; }
+        bool active = TakeActivity();
+        if (active) { observed = true; lastActivity = now; }
+        // Preserve a warning already shown, but don't count the competing
+        // installer's time or start new conflict probes while waiting.
+        if (competing && !changed && !active && stallHint != null)
+            return ("Possible stall", stallHint, true);
+        stallHint = null;
         if (lastActivity == now)
         {
             Conflict = null;
@@ -68,8 +77,7 @@ internal sealed class InstallActivity
             nextCheck = now;
         }
 
-        var phase = reading.Stage;
-        if (prompt || now - lastProgress < TimeSpan.FromSeconds(20)) return (phase, "", false);
+        if (prompt || competing || now - lastProgress < TimeSpan.FromSeconds(20)) return (phase, "", false);
         var quiet = now - lastActivity;
         // An incomplete, measured transfer is its own signal. Unmeasured
         // downloads cannot be diagnosed from a console process.
@@ -92,9 +100,9 @@ internal sealed class InstallActivity
         }
         if (stalled)
         {
-            string hint = $"No progress or installer activity detected for {MainWindow.Duration(quiet)}. " +
+            stallHint = $"No progress or installer activity detected for {MainWindow.Duration(quiet)}. " +
                 (Conflict ?? "Check for a hidden prompt. Setup may still be running.");
-            return ("Possible stall", hint, true);
+            return ("Possible stall", stallHint, true);
         }
         if (lastActivity > lastProgress && quiet < TimeSpan.FromSeconds(15))
             return (phase, "Installer activity detected. Waiting for a progress report.", false);

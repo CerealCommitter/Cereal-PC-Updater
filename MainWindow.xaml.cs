@@ -650,6 +650,13 @@ public partial class MainWindow : Window
                 if (skip.IsCancellationRequested || !IsLoaded) return;
             }
             batch = batch.OrderByDescending(x => x.NeedsAdmin).ThenBy(x => x.UpdateId != "").ToList();
+            if (!capture && NeedsInstallerCheck(batch))
+            {
+                Status("Checking for active installers", "Looking for earlier WinGet installations…", "Checking…", true);
+                try { if (!await CheckActiveInstallers(() => CompetingInstaller.Probe(0))) return; }
+                finally { if (IsLoaded) ShowSummary(); }
+                if (!IsLoaded) return;
+            }
             if (!ConfirmUpdates(batch, out autoDefer)) return;
             retryFrom?.Close();
             retryFrom = null;
@@ -665,6 +672,65 @@ public partial class MainWindow : Window
         if (capture) return;
         using var session = new BatchSession(batch);
         await RunUpdates(batch, session.Install, Scanner.Catalog, session, autoDefer: autoDefer);
+    }
+
+    enum InstallerChoice { Cancel, Recheck, Continue }
+
+    static bool NeedsInstallerCheck(List<Entry> batch) => batch.Any(x => x.Package != "" && x.UpdateId == "" &&
+        (batch.Count == 1 || x.InstallScope is "machine" or "user"));
+
+    async Task<bool> CheckActiveInstallers(Func<Task<CompetingInstaller?>> probe)
+    {
+        while (IsLoaded)
+        {
+            CompetingInstaller? other;
+            try { other = await probe().WaitAsync(TimeSpan.FromSeconds(3)); }
+            catch (Exception ex) when (ex is TimeoutException or IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+            {
+                Note("Couldn’t check for active installers. Check for unfinished updates before continuing.", true);
+                return IsLoaded && Dialog("Installer check unavailable", PanelText(
+                    "Check for unfinished installations before continuing. Another installer may delay your updates."), "Continue");
+            }
+            if (!IsLoaded) return false;
+            if (other == null) return true;
+            Note("Active installer • " + other.Detail);
+            var choice = InstallerWarning(other);
+            if (choice != InstallerChoice.Recheck) return choice == InstallerChoice.Continue;
+        }
+        return false;
+    }
+
+    InstallerChoice InstallerWarning(CompetingInstaller other)
+    {
+        var body = new StackPanel();
+        if (other.Product != "") body.Children.Add(PanelText(other.Product + " installer"));
+        body.Children.Add(PanelText(other.Detail));
+        body.Children.Add(PanelText("This may be left over from an earlier update. WinGet may wait until it finishes. " +
+            "Check for prompts and let it finish before starting more updates."));
+        var hint = PanelText(other.CanReveal ? "" : "No installer window is available. Setup may be running silently.");
+        if (other.CanReveal)
+        {
+            hint.Visibility = Visibility.Collapsed;
+            var show = Btn("Show installer", () =>
+            {
+                if (other.Reveal()) { hint.Visibility = Visibility.Collapsed; return; }
+                hint.Text = "Use Alt+Tab or the taskbar to look for the installer, or check again if it has finished.";
+                hint.Visibility = Visibility.Visible;
+            });
+            show.HorizontalAlignment = HorizontalAlignment.Left;
+            show.Margin = new Thickness(0, 0, 0, 10);
+            body.Children.Add(show);
+        }
+        body.Children.Add(hint);
+        var choice = InstallerChoice.Cancel;
+        Button? proceed = null;
+        proceed = Btn("Continue anyway", () =>
+        {
+            choice = InstallerChoice.Continue;
+            Window.GetWindow(proceed!)!.DialogResult = false;
+        });
+        return Dialog("Another installer is running", body, "Check again", alternate: proceed)
+            ? InstallerChoice.Recheck : choice;
     }
 
     bool ConfirmUpdates(List<Entry> batch) => ConfirmUpdates(batch, out _);

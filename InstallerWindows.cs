@@ -43,20 +43,29 @@ internal readonly record struct InstallerWindows(bool Consent, nint Window, bool
         return tree;
     }
 
+    internal static bool ConsentPending(IEnumerable<(int Id, int Parent, string Name)> snapshot)
+    {
+        ProcessIdToSessionId((uint)Environment.ProcessId, out uint session);
+        return snapshot.Any(p => string.Equals(p.Name, "consent.exe", StringComparison.OrdinalIgnoreCase)
+            && ProcessIdToSessionId((uint)p.Id, out var owner) && owner == session);
+    }
+
     public static InstallerWindows Inspect(int root, Action<int>? sample = null)
     {
         var snapshot = Processes().ToList();
-        ProcessIdToSessionId((uint)Environment.ProcessId, out uint session);
-        bool consent = snapshot.Any(p => string.Equals(p.Name, "consent.exe", StringComparison.OrdinalIgnoreCase)
-            && ProcessIdToSessionId((uint)p.Id, out var owner) && owner == session);
+        bool consent = ConsentPending(snapshot);
         if (root <= 0) return new(consent, 0, false);
         var tree = InstallerTree(root, snapshot, sample);
+        return InspectTree(tree, consent);
+    }
 
+    internal static InstallerWindows InspectTree(HashSet<int> tree, bool consent)
+    {
         nint found = 0;
         EnumWindows((hwnd, _) =>
         {
             GetWindowThreadProcessId(hwnd, out var pid);
-            if (!tree.Contains((int)pid) || !IsWindowVisible(hwnd) || !IsWindowEnabled(hwnd)
+            if (!tree.Contains((int)pid) || !Presented(hwnd, forInstaller: true) || !IsWindowEnabled(hwnd)
                 || GetWindowTextLength(hwnd) == 0) return true;
             found = hwnd;
             return false;
@@ -67,8 +76,9 @@ internal readonly record struct InstallerWindows(bool Consent, nint Window, bool
     public bool Reveal()
     {
         if (Window == 0) return false;
-        if (Minimized) ShowWindowAsync(Window, 9); // SW_RESTORE
-        if (SetForegroundWindow(Window)) return true;
+        // An elevated setup can refuse SW_RESTORE. Keep the manual switch hint
+        // even if Windows would accept a foreground request for its icon.
+        if ((!Minimized || ShowWindowAsync(Window, 9)) && SetForegroundWindow(Window)) return true;
         Flash(Window);
         return false;
     }
@@ -86,12 +96,17 @@ internal readonly record struct InstallerWindows(bool Consent, nint Window, bool
         return true;
     }
 
-    static bool Presented(nint hwnd)
+    // Windows can cloak an installer on another virtual desktop. It can still
+    // be a reveal target. Keep app-close checks restricted to presented windows.
+    internal static bool AcceptCloak(uint flags, bool forInstaller) =>
+        flags == 0 || (forInstaller && flags == 2); // DWM_CLOAKED_SHELL
+
+    static bool Presented(nint hwnd, bool forInstaller = false)
     {
         if (!IsWindowVisible(hwnd)) return false;
         if (GetWindowRect(hwnd, out var rect) && (rect.Right <= rect.Left || rect.Bottom <= rect.Top)) return false;
         // Keep counting windows whose visibility cannot be determined.
-        return DwmGetWindowAttribute(hwnd, 14, out var cloaked, sizeof(uint)) < 0 || cloaked == 0; // DWMWA_CLOAKED
+        return DwmGetWindowAttribute(hwnd, 14, out var cloaked, sizeof(uint)) < 0 || AcceptCloak(cloaked, forInstaller);
     }
 
     internal static bool RequestWindowClose(nint hwnd, int processId)

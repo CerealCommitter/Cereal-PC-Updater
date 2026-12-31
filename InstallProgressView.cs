@@ -208,9 +208,11 @@ public partial class MainWindow
             rows[entry].Display(stage, versions[entry]);
         }
 
-        internal void Report(Entry entry, InstallProgress.Reading reading, string phase, string hint, bool alert, bool canReveal)
+        internal void Report(Entry entry, InstallProgress.Reading reading, string phase, string hint, bool alert, bool canReveal,
+            string revealLabel = "Show installer")
         {
             Window.Title = $"{(alert ? phase : reading.Label)} • {entry.Name}";
+            reveal.Content = revealLabel;
             reveal.Visibility = canReveal ? Visibility.Visible : Visibility.Collapsed;
             string detail = versions[entry];
             if (!alert && reading.Amount.Length > 0) detail += "   ·   " + reading.Amount;

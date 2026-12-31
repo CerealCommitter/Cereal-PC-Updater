@@ -49,6 +49,12 @@ The **PC updates** window follows each item through installation and version che
 - **Stop after this** skips the rest of the queue without interrupting the active installer.
 - **Stop waiting** lets you leave a stalled update and skips the remaining queue. The active installer may continue. Check its status before trying again.
 
+Before you confirm one or more WinGet updates, the updater looks for active installers in your Windows session, including setups left running after **Stop waiting**. If you see **Another installer is running**, check the name, start time and process ID. Use **Show installer** to look for prompts, then **Check again** once setup finishes. **Cancel** keeps your selection. **Continue anyway** takes you to the usual confirmation and may leave WinGet waiting. Avoid starting the same update twice.
+
+During preparation, **Git installer is running** means a separate setup was detected. If WinGet reports that it’s waiting and Git is the only matching WinGet setup, the message changes to **Waiting for Git installer to finish**. The updater pauses its stall timer during the wait and rechecks automatically. It never stops the other installer.
+
+If several installers are running, the updater prioritizes one with an accessible window. Use **Show other installer** to bring it forward. If Windows prevents the updater from restoring that window, try Alt+Tab or the taskbar. Silent installers may have no window. These checks can miss protected processes, installations under a different administrator account and other Windows sessions. They cannot confirm which process holds a lock.
+
 After 20 seconds without a progress change, the updater reports how long it has been waiting or shows recent installer activity. For WinGet apps, **Possible stall** appears when a measured, incomplete download stops advancing for 90 seconds or an observed installer shows no progress or significant activity for 90 seconds. The updater samples CPU time and I/O every three seconds and ignores console hosts. The administrator helper reports activity for elevated batches. Windows Update, drivers, unmeasured downloads and setups without an observable installer process show a waiting message without a stall alarm.
 
 Check the installer for prompts and save your work. If setup offers **Cancel**, you can cancel there and let the updater continue once setup exits. The updater never starts a second installation over one it is still tracking.

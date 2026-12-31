@@ -30,6 +30,8 @@
 
 By default, if an app is in use, the updater continues with the rest of the batch and [checks the app again at the end](docs/guide.md#running-applications). For example, if a Git Bash session is open, you can finish your work and close it while other updates run. Apps still in use stay marked **Skipped** for you to retry later.
 
+If a previous WinGet installer is still running, the updater warns you before you confirm another app update. Choose **Show installer** to check for a prompt when a window is available, then **Check again** after setup finishes. [Learn how to track a waiting update](docs/guide.md#tracking-an-update).
+
 ## What gets checked?
 
 | Area | Coverage |
