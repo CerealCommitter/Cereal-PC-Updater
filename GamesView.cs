@@ -175,7 +175,7 @@ public partial class MainWindow
         {
             choose!.Content = legendary == null ? "Choose legendary.exe" : "Disconnect";
             signIn!.IsEnabled = legendary != null;
-            status.Text = legendary == null ? "Local installation records and launcher checks" : $"{legendary.Path}\nSHA-256  {legendary.Hash}";
+            status.Text = legendary == null ? "Local installation records and launcher checks" : $"{LauncherAccounts.Legendary().Text}\n{legendary.Path}\nSHA-256  {legendary.Hash}";
         }
         choose = Btn("", () =>
         {

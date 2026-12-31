@@ -171,6 +171,7 @@ public partial class MainWindow : Window
                     await SteamProgressTests(view => CaptureView("progress.local.png", view));
                     await GameControlTests();
                     AgreementTests(view => CaptureView("agreement.local.png", view));
+                    AccountTests(view => CaptureView("accounts.local.png", view));
                     await SelfUpdateTests(view => CaptureView("self-update.local.png", view));
                     SmokeTests();
                     File.WriteAllLines("ui.local.txt", new[] { "UI smoke tests passed", liveSummary }.Concat(scanLines)
@@ -909,17 +910,11 @@ public partial class MainWindow : Window
     bool Accounts()
     {
         var panel = new StackPanel();
-        panel.Children.Add(PanelText("Sign in through the launchers and let them refresh first. Return here when ready. Steam’s local queue, Epic’s manifests and Epic’s self-check log are read locally. You can skip sign-in."));
-        foreach (var client in clients.Where(x => x.Name is "Steam" or "Epic Games Launcher"))
-        {
-            var row = new DockPanel { Margin = new Thickness(0, 4, 0, 4) };
-            var b = Btn("Open & sign in", () => Open(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"), @"shell:AppsFolder\" + client.Key));
-            DockPanel.SetDock(b, Dock.Right); row.Children.Add(b);
-            row.Children.Add(new TextBlock { Text = client.Name, VerticalAlignment = VerticalAlignment.Center });
-            panel.Children.Add(row);
-        }
+        panel.Children.Add(PanelText("Sign in through the launchers and let them refresh first. Return here when ready. Steam’s local queue, Epic’s manifests and Epic’s log are read locally. You can skip sign-in."));
+        var checks = AccountRows(panel);
         EpicConnection(panel);
-        return Dialog("Account sign-in", panel, "Refresh games");
+        try { return Dialog("Account sign-in", panel, "Refresh games"); }
+        finally { checks.Stop(); }
     }
     void Activity() => Dialog("Activity this session", ActivityText());
     void Coverage() => Dialog("Scan coverage", PanelText(
