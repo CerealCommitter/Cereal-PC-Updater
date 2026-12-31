@@ -34,11 +34,9 @@ public partial class MainWindow
         UpdateProgressRow? attention;
         internal string Position => $"{index} of {total}";
 
-        readonly bool nativeWsl;
-        internal InstallProgressView(MainWindow owner, List<Entry> batch, bool nativeWsl = false)
+        internal InstallProgressView(MainWindow owner, List<Entry> batch)
         {
             this.owner = owner;
-            this.nativeWsl = nativeWsl;
             Window = new Window
             {
                 Owner = owner,
@@ -79,7 +77,7 @@ public partial class MainWindow
                 footer.Children.Add(button);
             }
             var body = new StackPanel();
-            versions = batch.ToDictionary(x => x, x => nativeWsl ? $"{x.Installed} → latest WSL release" :
+            versions = batch.ToDictionary(x => x, x => x.IsWsl ? $"{x.Installed} → latest WSL release" :
                 x.Current.Length == 0 ? x.Latest : $"{x.Installed} → {x.Latest}");
             rows = batch.ToDictionary(x => x, x => new UpdateProgressRow(body, x.Name));
             foreach (var entry in batch) rows[entry].Display("Queued", versions[entry]);
@@ -179,8 +177,9 @@ public partial class MainWindow
         {
             if (!retry && RunningApplications.NoLocation(entry))
             {
-                versions[entry] += "\nRunning-app check unavailable.";
-                owner.Note($"{entry.Name} • {RunningApplications.Unchecked}");
+                var hint = entry.IsWsl ? "Save your Linux and Docker work." : "Running-app check unavailable.";
+                versions[entry] += "\n" + hint;
+                owner.Note($"{entry.Name} • {(entry.IsWsl ? hint : RunningApplications.Unchecked)}");
             }
             if (retry && !retrying) { retrying = true; index = 0; }
             total = retry ? deferred : rows.Count;
@@ -232,9 +231,7 @@ public partial class MainWindow
         internal void Problem(Entry entry, string phase, string detail, bool retryable = false, bool voluntary = false)
         {
             outcomes[entry] = phase;
-            // RetryUpdates re-enters the WinGet confirmation flow. A native
-            // WSL update must always be confirmed separately in item details.
-            if (retryable && !nativeWsl) this.retryable[BatchSession.Job.From(entry)] = phase;
+            if (retryable && !entry.IsWsl) this.retryable[BatchSession.Job.From(entry)] = phase;
             reveal.Visibility = Visibility.Collapsed;
             if (voluntary) voluntarySkip = true;
             else attention ??= rows[entry];
@@ -253,7 +250,7 @@ public partial class MainWindow
         internal void Verified(Entry entry)
         {
             outcomes[entry] = "Verified";
-            rows[entry].Display("Updated", nativeWsl ? $"Verified WSL {entry.Current}" : versions[entry], 1, done: true);
+            rows[entry].Display("Updated", entry.IsWsl ? $"Verified WSL {entry.Current}" : versions[entry], 1, done: true);
         }
 
         internal void Finish(bool restart, bool uncertainInstaller = false)

@@ -32,7 +32,7 @@ By default, if an app is in use, the updater continues with the rest of the batc
 
 If a previous WinGet installer is still running, the updater warns you before you confirm another app update. Choose **Show installer** to check for a prompt when a window is available, then **Check again** after setup finishes. [Learn how to track a waiting update](docs/guide.md#tracking-an-update).
 
-If WinGet lists an update that doesn’t match your installation, check **Manual** for the reason and publisher instructions. For Windows Subsystem for Linux, you can also choose **Update with WSL** in item details. [Learn about installer compatibility and individual retries](docs/guide.md#when-winget-lists-an-incompatible-update).
+If WinGet lists an update that doesn’t match your installation, check **Manual** for the reason and publisher instructions. Windows Subsystem for Linux updates use Microsoft’s `wsl --update` command with administrator approval, including in batches. [Learn about installer compatibility and individual retries](docs/guide.md#when-winget-lists-an-incompatible-update).
 
 ## What gets checked?
 

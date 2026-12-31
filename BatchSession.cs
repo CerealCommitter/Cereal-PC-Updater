@@ -25,19 +25,25 @@ internal sealed class BatchInstallException(string details, string explanation) 
     internal string Explanation { get; } = explanation;
 }
 
-// Only exact machine offers and Windows Update identities cross the elevation boundary.
+// The plan permits exact machine offers, Windows Update identities and a fixed native WSL update.
 // The launch arguments commit to a fixed set. A job can move to the end once,
 // before dispatch only. No command can add a job or repeat an installation.
 internal sealed class BatchSession(List<Entry> batch, bool probe = false) : IDisposable
 {
     internal sealed record Job(string Package, string Version, string Update)
     {
-        internal static Job From(Entry e) => e.UpdateId != "" ? new("", "", e.UpdateId) : new(e.Package, e.Target, "");
-        internal bool Valid => Update != ""
-            ? Package == "" && Version == "" && Regex.IsMatch(Update, @"\A[\da-fA-F-]{36}\.[0-9]{1,10}\z") &&
-                Guid.TryParseExact(Update[..36], "D", out _) && int.TryParse(Update[37..], out _)
-            : Regex.IsMatch(Package, @"\A[A-Za-z0-9][A-Za-z0-9_+.-]{0,199}\z") && Package.Contains('.') &&
-                Regex.IsMatch(Version, @"\A[A-Za-z0-9][A-Za-z0-9_+.-]{0,127}\z");
+        internal static Job From(Entry e) => e.UpdateId != "" ? new("", "", e.UpdateId) :
+            new(e.Package, e.IsWsl && e.ManualVersion != "" ? e.ManualVersion : e.Target, "");
+        internal bool IsWsl => Package == "Microsoft.WSL" && Update == "";
+        internal bool Valid => this switch
+        {
+            { IsWsl: true } => System.Version.TryParse(Version, out _) &&
+                Regex.IsMatch(Version, @"\A[0-9]{1,10}(?:\.[0-9]{1,10}){2,3}\z"),
+            { Update: not "" } => Package == "" && Version == "" && Regex.IsMatch(Update, @"\A[\da-fA-F-]{36}\.[0-9]{1,10}\z") &&
+                Guid.TryParseExact(Update[..36], "D", out _) && int.TryParse(Update[37..], out _),
+            _ => Regex.IsMatch(Package, @"\A[A-Za-z0-9][A-Za-z0-9_+.-]{0,199}\z") && Package.Contains('.') &&
+                Regex.IsMatch(Version, @"\A[A-Za-z0-9][A-Za-z0-9_+.-]{0,127}\z")
+        };
     }
     sealed record Reply(string State, string Message = "", InstallProgress.Reading? Reading = null, int ProcessId = 0,
         string Explanation = "", bool Active = false);
@@ -245,6 +251,18 @@ internal sealed class BatchSession(List<Entry> batch, bool probe = false) : IDis
                         if (job.Package == "Fixture.Fail") throw new InvalidOperationException("Simulated failure");
                         task = Task.FromResult(job.Package == "Fixture.Restart");
                     }
+                    else if (job.IsWsl)
+                    {
+                        // WinGet can report WSL as per-user even though its installer
+                        // requires elevation. Never pass plan data as WSL arguments.
+                        await Report(new("progress", Reading: new("Checking installed WSL version")));
+                        string installed;
+                        try { installed = await Scanner.WslVersion(); }
+                        catch (Exception) { installed = ""; }
+                        Scanner.CheckWslOffer(job, installed);
+                        await Report(new("progress", Reading: new("Updating WSL")));
+                        task = Scanner.UpdateWsl(job, progress);
+                    }
                     else if (job.Update != "")
                     {
                         progress.Stage = "Windows Update";
@@ -302,7 +320,8 @@ internal sealed class BatchSession(List<Entry> batch, bool probe = false) : IDis
                 {
                     // Only the helper may have access to the installing account's diagnostics.
                     // Send a fixed explanation, never the log text.
-                    var entry = new Entry { Package = job.Package, Target = job.Version, UpdateId = job.Update };
+                    var entry = new Entry { Package = job.Package, Target = job.Version, UpdateId = job.Update,
+                        Group = job.IsWsl ? "Applications" : "" };
                     var explanation = simulate ? UpdateErrors.Describe(entry, ex.Message, "is currently running") :
                         UpdateErrors.Explain(entry, ex.Message);
                     result = new("error", ex.Message, Explanation: explanation);

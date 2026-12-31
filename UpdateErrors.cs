@@ -54,6 +54,10 @@ internal static class UpdateErrors
         var exit = Regex.Match(output, @"exit code:\s*(-?\d+)", RegexOptions.IgnoreCase).Groups[1].Value;
         var lines = output + "\n" + log;
         bool Has(string phrase) => lines.Contains(phrase, StringComparison.OrdinalIgnoreCase);
+        if (code == "0X80073D28" || Has("exit code: 0x80073d28"))
+            return item.IsWsl
+                ? "Windows requires administrator privileges for WSL (0x80073D28). Save Linux and Docker work, then run wsl --update in Windows Terminal as administrator."
+                : "Windows requires administrator privileges to install this package (0x80073D28). Ask an administrator to update it.";
         if (code is "0X8A150011" || Has("hash does not match"))
             return "The download failed its integrity check. Scan again for a verified installer.";
         if (exit == "1603" && Has("already installed for everyone") && Has("ALLUSERS=1"))
@@ -93,6 +97,8 @@ internal static class UpdateErrors
             return "Windows Installer reported error 1603. Check the installer log in Activity for the reason.";
         if (Has("administrator helper unavailable"))
             return "The administrator helper couldn’t start. Scan again and retry.";
+        if (item.IsWsl)
+            return "WSL’s update command failed. Run wsl --version in Windows Terminal to check the installed release. See Activity for details.";
         if (item.UpdateId != "")
             return "Windows couldn’t complete the update. Check Windows Update in Settings and scan again.";
         return "Setup didn’t finish. See Activity for the installer details, or try the app’s own updater.";

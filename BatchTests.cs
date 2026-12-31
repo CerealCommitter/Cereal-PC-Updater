@@ -101,6 +101,16 @@ public partial class MainWindow
             confirmation.Contains("Administrator approval required"), "Explain PhotoCraft installation scope before approval");
         var wsl = App("Windows Subsystem for Linux");
         wsl.Package = "Microsoft.WSL";
+        wsl.Current = "2.7.11.0";
+        wsl.Target = "3.0.5";
+        wsl.InstallScope = "user";
+        CancelConfirmation(false);
+        Check(!ConfirmUpdates([wsl]) && confirmation.Contains("wsl.exe --update") && confirmation.Contains("administrator approval") &&
+            confirmation.Contains("Docker") && confirmation.Contains("3.0.5"), "Explain administrator approval for individual WSL updates");
+        CancelConfirmation(false);
+        Check(!ConfirmUpdates([editor, wsl, player]) && confirmation.Contains("2 updates marked Administrator") &&
+            confirmation.Contains("wsl.exe --update"), "Include WSL in the single administrator approval");
+        var batchWsl = wsl.Copy();
         InstallerCompatibility.Manual(wsl, "Use WSL");
         string[] actions = [];
         _ = Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
@@ -486,7 +496,8 @@ public partial class MainWindow
         }
 
         int prompts = 0;
-        using var canceled = new BatchSession(batch)
+        List<Entry> approvalBatch = [batchWsl, .. batch];
+        using var canceled = new BatchSession(approvalBatch)
         {
             Launch = info =>
             {
@@ -495,7 +506,7 @@ public partial class MainWindow
                 throw new System.ComponentModel.Win32Exception(1223);
             }
         };
-        foreach (var app in batch.Where(x => x.NeedsAdmin))
+        foreach (var app in approvalBatch.Where(x => x.NeedsAdmin))
         {
             try { await canceled.Install(app, progress); throw new Exception("Approval cancellation ignored"); }
             catch (BatchSkippedException ex) when (ex.Voluntary) { }
@@ -506,6 +517,25 @@ public partial class MainWindow
         var original = items;
         try
         {
+            var companion = App("Editor");
+            companion.InstallScope = "machine";
+            items = [batchWsl, companion];
+            using (var probe = new BatchSession(items, probe: true))
+            {
+                int worker = 0;
+                int catalogChecks = 0, wslChecks = 0;
+                await RunUpdates(items, async (item, status) =>
+                {
+                    var result = await probe.Install(item, status);
+                    if (item == batchWsl) worker = probe.WorkerId;
+                    return result;
+                }, () => { catalogChecks++; return Task.FromResult(catalog); }, probe,
+                    readWsl: () => { wslChecks++; return Task.FromResult("WSL version: 3.0.6.0"); });
+                Check(worker != 0 && catalogChecks == 1 && wslChecks == 1 && companion.Current == "2.0" &&
+                    batchWsl.Current == "3.0.6.0" && lastResults!.Window.Title == "Updates complete",
+                    "A user-scoped WSL offer joins the administrator queue and verifies independently of WinGet");
+                lastResults!.Window.Close();
+            }
             // Exercise the helper queue without elevation. Inject the two
             // rejections after the helper has consumed each simulated job.
             var noScope = App("Unspecified");
