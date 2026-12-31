@@ -125,6 +125,10 @@ public partial class MainWindow
         string Dated(string id, string version, int day) => Record("A", version).Replace("\"installationId\":\"A\"", $"\"installationId\":\"{id}\",\"writtenAt\":\"2026-12-{day}T00:00:00Z\"");
         check(Library(2, Dated("old", "1.0", 10), Dated("new", "2.0", 20)).Single().Current == "2.0" &&
             Library(2, Dated("new", "2.0", 20), Dated("old", "1.0", 10)).Single().Current == "2.0", "EGLv2 reinstall");
+        string Undated(string id, string version) => Record("A", version).Replace("\"installationId\":\"A\"", $"\"installationId\":\"{id}\"");
+        check(Library(2, Undated("old", "1.0"), Undated("new", "2.0")).Single().Current == "2.0" &&
+            Library(2, Dated("old", "1.0", 20), Dated("new", "2.0", 20)).Single().Current == "2.0" &&
+            Library(2, Dated("old", "1.0", 20), Dated("new", "2.0", 20).Replace("00Z", "00.500Z")).Single().Current == "2.0", "EGLv2 reinstall order");
         check(Library(1, Record("A", "1.0"), "{}", Record("B", "1.0")).Count(x => x.Group == "Warning") == 1 &&
             Library(1, Record("A", "1.0"), "{}\n").Count(x => x.Group == "Warning") == 1 &&
             Library(1, Record("A", "1.0"), "{").Count(x => x.Group == "Warning") == 0, "EGLv2 unreadable record");
@@ -136,6 +140,15 @@ public partial class MainWindow
             Driver("NVIDIA GeForce RTX 5090", "") == "—" && Driver("NVIDIA GeForce RTX 5090", "621.01") == "621.01", "Other driver versions");
         var offer = new Entry { Group = "Drivers", Name = "NVIDIA - Display - 32.0.16.2205", Current = "32.0.16.2101", Target = "32.0.16.2205", UpdateId = "x" };
         check(offer is { Ready: true, Installed: "621.01", Latest: "622.05", Target: "32.0.16.2205" }, "NVIDIA Windows Update offer");
+        offer.Target = "NVIDIA Display Driver Update (32.0.16.2205)";
+        check(offer.Latest == "622.05", "NVIDIA version inside a title");
+        offer.Target = "32.0.16.2205";
+        Scanner.Unconfirmed(offer, "Unconfirmed.");
+        check(offer.Source.Contains("Last known version: 621.01. Requested: 622.05."), "Unconfirmed NVIDIA driver");
+        string Device(string name, string key, string version, string group = "Drivers") => new Entry { Group = group, Name = name, Key = key, Current = version }.Installed;
+        check(Device("NVIDIA T1000", @"PCI\VEN_10DE&DEV_1FB0", "32.0.16.2101") == "621.01" && Device("NVIDIA A100", "GPU", "32.0.16.2101", "Hardware") == "621.01" &&
+            Device("NVIDIA USB Type-C Port Policy Controller", @"PCI\VEN_10DE&DEV_1AD9", "1.52.831.832") == "1.52.831.832" &&
+            Device("NVIDIA Platform Controllers and Framework", @"ACPI\NVDA0820", "32.0.15.6094") == "32.0.15.6094", "NVIDIA device types");
         SteamProgressState State(string phase) => new(phase, "", Attention: true);
         check(State("Not confirmed").Issue && State("Needs attention").Issue && !State("Paused").Issue && !State("Checking Steam").Issue, "Steam issues in Activity");
         File.WriteAllText(index, "{\"version\":1,\"entries\":2}\n" + entry.Replace("true", "false") + "\n{");

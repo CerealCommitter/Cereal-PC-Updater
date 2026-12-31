@@ -42,18 +42,15 @@ internal static partial class GameStores
         try
         {
             using var file = File.Open(Path.Combine(root, "installations.jsonl"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            bool finished = false;
-            if (file.Length > 0)
-            {
-                file.Position = file.Length - 1;
-                finished = file.ReadByte() == '\n';
-                file.Position = 0;
-            }
-            using var reader = new StreamReader(file);
+            // Read one snapshot, so a line Epic adds meanwhile is left for the next refresh.
+            var bytes = new byte[file.Length];
+            int length = file.ReadAtLeast(bytes, bytes.Length, throwOnEndOfStream: false);
+            bool finished = length > 0 && bytes[length - 1] == '\n';
+            using var reader = new StreamReader(new MemoryStream(bytes, 0, length));
             using var header = JsonDocument.Parse(reader.ReadLine() ?? "");
             // The header counts the entries at Epic's last cleanup. Epic then appends changes, so the last line for an installation wins.
             var expected = header.RootElement.GetProperty("entries").GetInt32();
-            var current = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+            var current = new Dictionary<string, (JsonElement Item, int Line)>(StringComparer.OrdinalIgnoreCase);
             int count = 0;
             while (reader.ReadLine() is { } line)
             {
@@ -70,7 +67,7 @@ internal static partial class GameStores
                     bool removed = item.TryGetProperty("deleted", out var deleted) ? deleted.ValueKind is not (JsonValueKind.False or JsonValueKind.Null) :
                         current.ContainsKey(key) && FieldText(item, "artifactId") == "" && !item.TryGetProperty("complete", out _);
                     if (removed) current.Remove(key);
-                    else current[key] = item.Clone();
+                    else current[key] = (item.Clone(), count);
                 }
                 catch (Exception ex) when (ex is JsonException or InvalidOperationException)
                 {
@@ -80,7 +77,9 @@ internal static partial class GameStores
             }
             if (count < expected) rows.Add(Warning(Epic, "Epic's library changed while reading. Refresh games."));
             // A reinstall can leave an older record for the same game. The newest one describes what is installed.
-            foreach (var item in current.Values.OrderByDescending(x => FieldText(x, "writtenAt"), StringComparer.Ordinal))
+            static DateTimeOffset Written(JsonElement item) => DateTimeOffset.TryParse(FieldText(item, "writtenAt"), System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AssumeUniversal, out var time) ? time : default;
+            foreach (var (item, _) in current.Values.OrderByDescending(x => Written(x.Item)).ThenByDescending(x => x.Line))
             {
                 string Field(string key) => FieldText(item, key);
                 bool Flag(string key) => item.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.True;

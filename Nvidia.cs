@@ -10,8 +10,13 @@ static class Nvidia
     // Windows stores 32.0.16.2101 for the driver NVIDIA calls 621.01: the last five digits hold NVIDIA's number.
     internal static string? DriverNumber(Entry entry, string version)
     {
-        if (entry.Group is not ("Drivers" or "Hardware") || !Regex.IsMatch(entry.Name, @"^NVIDIA (GeForce|RTX|GTX|Quadro|TITAN|Tesla|NVS)\b|^NVIDIA\b.*\bDisplay\b", RegexOptions.IgnoreCase)) return null;
-        var match = Regex.Match(version, @"^\d{2}\.\d{1,2}\.1(\d)\.(\d{1,4})$");
+        // Audio, USB and other NVIDIA components use different numbers and device IDs.
+        bool display = entry.Group == "Hardware" ? entry.Key == "GPU" && entry.Name.StartsWith("NVIDIA", StringComparison.OrdinalIgnoreCase) :
+            entry.Group == "Drivers" && (entry.Key.StartsWith(@"PCI\VEN_10DE", StringComparison.OrdinalIgnoreCase) ||
+                Regex.IsMatch(entry.Name, @"^NVIDIA (GeForce|RTX|GTX|Quadro|TITAN|Tesla|NVS)\b|^NVIDIA\b.*\bDisplay\b", RegexOptions.IgnoreCase));
+        if (!display) return null;
+        // Some Windows Update offers put the version inside a longer title.
+        var match = Regex.Match(version, @"(?<![\d.])\d{2}\.\d{1,2}\.1(\d)\.(\d{1,4})(?![\d.])");
         return match.Success ? (match.Groups[1].Value + match.Groups[2].Value.PadLeft(4, '0')).Insert(3, ".") : null;
     }
     public static async Task Check(List<Entry> list)

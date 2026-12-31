@@ -301,6 +301,10 @@ public partial class MainWindow
             Write(43, 516, 123, 0, 0);
             for (int i = 0; i < 35 && !window.IsVisible; i++) await Task.Delay(100);
             if (!window.IsVisible || items[1].State != "Paused") throw new Exception("Paused Steam item needs attention.");
+            Write(43, 132, 123, 0, 0);
+            bool Logged(string phase) => log.Any(x => x.Contains("Coastal Rally • " + phase) && logIssues.Contains(x));
+            for (int i = 0; i < 35 && !Logged("Needs attention"); i++) await Task.Delay(100);
+            if (!Logged("Needs attention") || Logged("Paused")) throw new Exception("A Steam failure after a pause is not marked in Activity.");
             window.Close();
             if (window.IsVisible || steamWindows.Count != 2) throw new Exception("Closing lost a healthy download.");
             ViewSteamProgress(games[0]);
@@ -498,6 +502,15 @@ public partial class MainWindow
         var original = items.Count;
         Query.Text = "__No_Matches_For_This_Search__";
         Check(visible.Count == 0, "Search");
+        Query.Clear();
+        var driver = new Entry { Group = "Drivers", Name = "NVIDIA - Display - 32.0.16.2205", Current = "32.0.16.2101", Target = "32.0.16.2205", UpdateId = "fixture" };
+        items.Add(driver);
+        foreach (var number in new[] { "621.01", "622.05", "32.0.16.2101" })
+        {
+            Query.Text = number;
+            Check(visible.SequenceEqual([driver]), "Search for driver number " + number);
+        }
+        items.Remove(driver);
         Query.Clear();
         Click((Button)Nav.Children[2]);
         Check(visible.All(x => x.Group == "Drivers"), "Driver category");

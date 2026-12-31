@@ -288,8 +288,8 @@ static class Scanner
         item.AwaitingCheck = true;
         item.Chosen = false;
         item.ClientRelease = null;
-        var known = item.Current == "" ? "" : $" Last known version: {item.Current}.";
-        item.Source += $"\n{reason}{known} Requested: {item.Target}. Scan again to verify.";
+        var known = item.Current == "" ? "" : $" Last known version: {item.VersionText(item.Current)}.";
+        item.Source += $"\n{reason}{known} Requested: {item.VersionText(item.Target)}. Scan again to verify.";
         item.State = "Review";
     }
 

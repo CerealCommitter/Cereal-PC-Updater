@@ -260,7 +260,7 @@ public partial class MainWindow : Window
             GameUpdatesTab => IsGameUpdate(x),
             _ => true
         }) &&
-            $"{x.Name} {x.Maker} {x.Current} {x.Installed} {x.Package} {x.Target} {x.Group} {x.State} {x.DisplayState} {x.Policy} {x.PublisherVersion}".Contains(Query.Text.Trim(), StringComparison.OrdinalIgnoreCase))
+            $"{x.Name} {x.Maker} {x.Current} {x.Installed} {x.Latest} {x.Package} {x.Target} {x.Group} {x.State} {x.DisplayState} {x.Policy} {x.PublisherVersion}".Contains(Query.Text.Trim(), StringComparison.OrdinalIgnoreCase))
             .OrderByDescending(x => x.Ready).ThenByDescending(x => x.LauncherUpdate || x.ClientUpdate).ThenByDescending(x => x.IsClient)
             .ThenByDescending(x => x.NeedsReview).ThenBy(x => x.Name).ToList();
         if (incremental)

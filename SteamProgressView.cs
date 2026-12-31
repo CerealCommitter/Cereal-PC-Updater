@@ -24,6 +24,9 @@ public partial class MainWindow
             BorderThickness = new Thickness(0)
         };
         internal bool Attention { get; private set; }
+        internal string Issue { get; private set; } = "";
+        // A failure after a pause is news, even though the row already asked for attention.
+        internal bool News(SteamProgressState state) => state.Attention && !Attention || state.Issue && state.Phase != Issue;
         internal bool Done { get; private set; }
 
         internal UpdateProgressRow(Panel container, string title)
@@ -58,9 +61,10 @@ public partial class MainWindow
 
         internal void Reveal() => card.BringIntoView();
 
-        internal void Display(string phase, string message, double? fraction = null, bool done = false, bool attention = false)
+        internal void Display(string phase, string message, double? fraction = null, bool done = false, bool attention = false, bool issue = false)
         {
             Done = done;
+            Issue = issue ? phase : "";
             Attention = attention;
             var color = done ? "#087467" : attention ? "#A45209" : "#5346E6";
             stage.Foreground = meter.Foreground = ColorOf(color);
@@ -212,12 +216,12 @@ public partial class MainWindow
                     if (fresh is { LauncherUpdate: true, PublisherVersion: not "" }) original.PublisherVersion = fresh.PublisherVersion;
                     var state = SteamProgressState.Describe(original, fresh, sample, phases.Phase(SteamAppId(game)), clock.Elapsed);
                     if (offline && !state.Done) state = new("Steam closed", "Open Steam to continue this update.", Attention: true);
-                    if (state.Attention && !rows[game].Attention)
+                    if (rows[game].News(state))
                     {
                         Note($"{game.Name} • {state.Phase} • {state.Detail}", state.Issue);
                         notify = true;
                     }
-                    rows[game].Display(state.Phase, state.Detail, state.Fraction, state.Done, state.Attention);
+                    rows[game].Display(state.Phase, state.Detail, state.Fraction, state.Done, state.Attention, state.Issue);
                     if (games.Count == 1)
                         win.Title = $"{game.Name} • {state.Phase}" + (state.Fraction is double ratio && !state.Done ? $" {InstallProgress.Reading.Percentage(ratio)}%" : "");
                     if (state.Done) Note($"{game.Name} • {state.Detail}");
