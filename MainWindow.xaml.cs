@@ -26,14 +26,18 @@ public partial class MainWindow : Window
     Task lastOptional = Task.CompletedTask;
     int optionalRun;
     bool windowsRestart;
-    // Windows updates installed since this app started that need a restart. A new scan keeps their status.
+    Task<bool>? restartCheck;
+    Task<Dictionary<string, string>>? patchHistory;
+    // Updates installed since this app started that need a restart. A new scan keeps their status.
     readonly List<Entry> awaitingRestart = [];
     void KeepRestarts(List<Entry> rows)
     {
         static string Id(Entry x) => x.UpdateId.Split('.')[0];
         foreach (var update in awaitingRestart)
         {
-            rows.RemoveAll(x => x.UpdateId != "" && Id(x) == Id(update));
+            if (update.UpdateId != "") rows.RemoveAll(x => x.UpdateId != "" && Id(x) == Id(update));
+            else if (rows.Where(x => x.Group == update.Group && (x.Package == update.Package || x.Key != "" && x.Key == update.Key))
+                .OrderByDescending(x => x.Key == update.Key).FirstOrDefault() is { } app) rows.Remove(app);
             rows.Add(update);
         }
     }
@@ -409,10 +413,16 @@ public partial class MainWindow : Window
         foreach (var warning in local.Where(x => x.Group == "Warning")) Issue(warning.Name, new Exception(warning.Current), InventoryPages(warning.Name));
         clients = local.Where(x => x.Group == "Client").ToList();
         local.RemoveAll(x => x.Group is "Client" or "Warning");
-        var restartCheck = Task.Run(WindowsUpdates.RestartPending);
-        var history = Task.Run(WindowsUpdates.History);
-        var patchNames = DescribePatches(local.ToList());
-        async Task DescribePatches(List<Entry> rows) => await KbArticles.Describe(rows, await history);
+        // Join a call that is still stuck from an earlier scan instead of starting another.
+        if (restartCheck?.IsCompleted != false) restartCheck = Task.Run(WindowsUpdates.RestartPending);
+        if (patchHistory?.IsCompleted != false) patchHistory = Task.Run(WindowsUpdates.History);
+        var patchNames = DescribePatches(local.ToList(), 10);
+        async Task DescribePatches(List<Entry> rows, int seconds)
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(skip.Token);
+            limit.CancelAfter(TimeSpan.FromSeconds(seconds));
+            await KbArticles.Describe(rows, patchHistory, limit.Token);
+        }
         var releases = LauncherVersions.Check(local, false);
         OS.Text = local.Find(x => x.Key == "OS")?.Name.Replace("Microsoft ", "") ?? "This PC";
         Status("Checking online sources", "Comparing app versions and looking for Windows and driver updates…", "Scanning…", true);
@@ -431,10 +441,11 @@ public partial class MainWindow : Window
         Note($"Direct publisher checks • {local.Count(x => x.PublisherVersion != "")} versions received");
         try { windowsChecked = await AddWindows(local, windows, skip.Token); }
         finally { skipWindows = null; Action.IsEnabled = false; Action.Content = "Scanning…"; }
-        windowsRestart = await restartCheck;
+        // Only a restart clears this, and that closes the app.
+        windowsRestart |= await KbArticles.Within(restartCheck, false, TimeSpan.FromSeconds(5), skip.Token);
         KeepRestarts(local);
         await patchNames;
-        await DescribePatches(local.Where(x => x.UpdateId != "").ToList());
+        await DescribePatches(local.Where(x => x.UpdateId != "").ToList(), 5);
         ApplyLauncherReleases(await releases);
         if (catalogLoaded) Note($"WinGet • {local.Count(x => x.Ready && x.Package != "")} upgrades");
         AddGames(local, await games);
@@ -805,7 +816,7 @@ public partial class MainWindow : Window
                 }
                 catch (RestartBeforeInstallException ex)
                 {
-                    blocked = true;
+                    blocked = windowsRestart = true;
                     view.Problem(entry, "Skipped", ex.Message);
                     Note($"Restart needed • {entry.Name} • {ex.Message}");
                 }
@@ -832,7 +843,8 @@ public partial class MainWindow : Window
             foreach (var item in restart)
             {
                 Scanner.AwaitRestart(item);
-                if (item.UpdateId != "") awaitingRestart.Add(item);
+                awaitingRestart.Add(item);
+                if (item.UpdateId != "") windowsRestart = true;
                 view.Problem(item, Scanner.RestartRequired, "Restart Windows to finish installing.");
             }
             var pending = succeeded.Except(restart).ToList();

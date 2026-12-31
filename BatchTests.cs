@@ -550,6 +550,7 @@ public partial class MainWindow
                 windowsSearch = new(beforeRestart.Task, null);
                 outdatedSearch = null;
                 var restartPatch = new Entry { Group = "Windows", Name = "Restart patch", UpdateId = "r.1", Target = "KB5143899", Optional = true, State = "Optional", Source = "Windows Update", Help = KbArticles.Url("KB5143899") };
+                awaitingRestart.Clear();
                 items = [restartPatch];
                 (group, tab) = (3, 0);
                 await RunUpdates([restartPatch], (_, _) => Task.FromResult(true), () => Task.FromResult(catalog));
@@ -561,9 +562,36 @@ public partial class MainWindow
                 KeepRestarts(items);
                 ShowSummary();
                 Check(items.Count == 2 && items.Contains(restartPatch) && Summary.Text == "1 automatic update" && Description.Text.StartsWith("Restart required"), "A new scan keeps the restart status");
-                awaitingRestart.Clear();
+                Issue("Windows Update", new Exception("Offline"), windowsPages);
                 items = [];
-                windowsRestart = true;
+                KeepRestarts(items);
+                ShowSummary();
+                Check(windowsRestart && Summary.Text == "Restart Windows to finish updating" && Description.Text.StartsWith("Check incomplete"), "A failed Windows check keeps the restart status");
+                problems.Clear();
+                awaitingRestart.Clear();
+                windowsRestart = false;
+                // WinGet offers the old version again until the restart. Another copy of the app keeps its own row.
+                var restartApp = new Entry { Group = "Applications", Name = "Restart app", Key = "app", Package = "Sample.Restart", Current = "1.0", Target = "2.0", State = "Update", Source = "WinGet" };
+                Entry Copy(string key) => new() { Group = "Applications", Name = "Restart app", Key = key, Package = "Sample.Restart", Current = "1.0", Target = "2.0", State = "Update" };
+                items = [restartApp];
+                group = 1;
+                await RunUpdates([restartApp], (_, _) => Task.FromResult(true), () => Task.FromResult(catalog));
+                lastResults!.Window.Close();
+                items = [Copy("other"), Copy("app")];
+                KeepRestarts(items);
+                ShowSummary();
+                Check(items.Count == 2 && items[0].Key == "other" && items[1] == restartApp && restartApp.DisplayState == "Restart required" && Description.Text.StartsWith("Restart required"), "A new scan keeps an app's restart status");
+                items = [Copy("new-key")];
+                KeepRestarts(items);
+                Check(items.SequenceEqual([restartApp]), "An app keeps its restart status when its registration changes");
+                awaitingRestart.Clear();
+                group = 3;
+                items = [new() { Group = "Windows", Name = "Blocked patch", UpdateId = "b.1", Target = "KB2", State = "Update", Source = "Windows Update" }];
+                await RunUpdates([items[0]], (_, _) => Task.FromException<bool>(new RestartBeforeInstallException()), () => Task.FromResult(catalog));
+                lastResults!.Window.Close();
+                ShowSummary();
+                Check(windowsRestart && Description.Text.StartsWith("Restart required"), "Report a restart needed before installing");
+                items = [];
                 ShowSummary();
                 Check(Summary.Text == "Restart Windows to finish updating", "Report a restart Windows is waiting for");
                 group = 4;
@@ -674,7 +702,7 @@ public partial class MainWindow
                 items = [.. Enumerable.Range(0, 28).SelectMany(i => new Entry[]
                 {
                     new() { Group = "Windows", Name = "Patch", UpdateId = "x." + i, Target = "KB" },
-                    new() { Group = "Windows", Name = "Patch", UpdateId = "y." + i, Target = "KB", Optional = true },
+                    new() { Group = "Windows", Name = "Patch", UpdateId = "y." + i, Target = "KB5143899", Optional = true, Help = KbArticles.Url("KB5143899") },
                     new() { Group = "Games", Store = "Steam", IsClient = true, LauncherUpdate = true, Name = "Client" },
                     new() { Group = "Games", Store = "Steam", LauncherUpdate = true, State = "Pending", Name = "Game" }
                 })];
@@ -684,6 +712,12 @@ public partial class MainWindow
                 await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
                 UpdateLayout();
                 Check(Table.Columns.Sum(x => x.ActualWidth) <= Table.ActualWidth, "Table columns fit at the minimum width");
+                var crowded = visible.First(x => x.HasArticle);
+                Table.ScrollIntoView(crowded);
+                Table.UpdateLayout();
+                var link = Find<Button>((DataGridRow)Table.ItemContainerGenerator.ContainerFromItem(crowded)).Single(x => x.Name == "ArticleButton");
+                double edge = link.TranslatePoint(new Point(link.ActualWidth, 0), Table).X, columns = Table.Columns.Sum(x => x.ActualWidth);
+                Check(link.IsVisible && edge <= columns, $"KB link fits at the minimum width: {edge:N0} of {columns:N0}");
                 Check(Tabs.Children.Cast<Button>().Select(x => x.TranslatePoint(new Point(), Tabs).Y).Distinct().Count() == 1, "Overview tabs fit at the minimum width");
                 var banner = new TextBlock { Text = Description.Text, FontFamily = FontFamily, FontSize = Description.FontSize };
                 banner.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));

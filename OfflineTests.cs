@@ -237,7 +237,7 @@ public partial class MainWindow
         Entry Kb(string title, string kb) => new() { Group = "Windows", Name = title, UpdateId = kb, Target = kb, State = "Update" };
         List<Entry> patches = [Patch("KB5000001"), Patch("KB5000002"), Patch("KB5000003"), Patch("KB5000004"), Kb("2026-12 Update (KB5000001) (26300.1)", "KB5000001"),
             Kb("2026-12 Cumulative Update for .NET Framework (KB5000001)", "KB5000001"), new() { Group = "Windows", Name = "Windows 11", Current = "10.0" }, new() { Group = "Applications", Name = "KB5000001", Current = "KB5000001" }];
-        Task.Run(() => KbArticles.Describe(patches, new() { ["KB5000002"] = "2026-11 Update for Windows 11 (KB5000002)" }, kb => kb switch
+        Task.Run(() => KbArticles.Describe(patches, Task.FromResult<Dictionary<string, string>>(new() { ["KB5000002"] = "2026-11 Update for Windows 11 (KB5000002)" }), default, (kb, _) => kb switch
         {
             "KB5000001" => Task.FromResult<KbArticles.Article?>(new(true, "KB5000001: Feature update")),
             "KB5000003" => Task.FromResult<KbArticles.Article?>(new(false, "")),
@@ -247,6 +247,26 @@ public partial class MainWindow
             "2026-12 Cumulative Update for .NET Framework (KB5000001)", "Windows 11", "KB5000001"]), "Readable patch names");
         check(patches.Select(x => x.HasArticle).SequenceEqual([true, true, false, true, true, true, false, false]) && patches[0].Help == "https://support.microsoft.com/help/5000001" &&
             patches[4].Source.Contains("2026-12 Update (KB5000001)"), "KB links");
+        // Neither a stuck request nor a stuck history call may hold up the scan.
+        List<Entry> stuck = [.. Enumerable.Range(0, 30).Select(i => Patch("KB60000" + i.ToString("00")))];
+        using (var stop = new CancellationTokenSource(300))
+            check(Task.Run(() => KbArticles.Describe(stuck, new TaskCompletionSource<Dictionary<string, string>>().Task, stop.Token, (_, _) => new TaskCompletionSource<KbArticles.Article?>().Task)).Wait(5000) &&
+                stuck.All(x => x.Name.StartsWith("Security Update (KB6") && x.HasArticle), "Stuck patch names");
+        check(Task.Run(() => KbArticles.Within(new TaskCompletionSource<bool>().Task, true, TimeSpan.FromMilliseconds(50), default)).Result &&
+            Task.Run(() => KbArticles.Within(new TaskCompletionSource<bool>().Task, true, TimeSpan.FromMinutes(1), new CancellationToken(true))).Result &&
+            Task.Run(() => KbArticles.Within(Task.FromException<bool>(new Exception()), true, TimeSpan.FromMinutes(1), default)).Result, "Stuck Windows calls");
+        KbArticles.Article? Page(System.Net.HttpStatusCode status, string host, Stream body)
+        {
+            using var client = new System.Net.Http.HttpClient(new PageHandler(status, host, body));
+            using var stop = new CancellationTokenSource(5000);
+            return Task.Run(() => KbArticles.Fetch(client, "KB5000001", stop.Token)).GetAwaiter().GetResult();
+        }
+        Stream Html(string text) => new MemoryStream(System.Text.Encoding.UTF8.GetBytes(text));
+        const string support = "support.microsoft.com";
+        check(Page(System.Net.HttpStatusCode.OK, support, new StalledStream("<html><TITLE data-x=\"1\">KB5000001: Fix</TITLE>")) == new KbArticles.Article(true, "KB5000001: Fix") &&
+            Page(System.Net.HttpStatusCode.NotFound, support, Html("")) == new KbArticles.Article(false, "") &&
+            Page(System.Net.HttpStatusCode.NotFound, "proxy.example", Html("")) == null && Page(System.Net.HttpStatusCode.OK, "proxy.example", Html("<title>KB5000001</title>")) == null &&
+            Page(System.Net.HttpStatusCode.OK, support, Html(string.Concat(Enumerable.Repeat("<title>", 20000)))) == null && Page(System.Net.HttpStatusCode.ServiceUnavailable, support, Html("")) == null, "KB pages");
         string Device(string name, string key, string version, string group = "Drivers") => new Entry { Group = group, Name = name, Key = key, Current = version }.Installed;
         check(Device("NVIDIA T1000", @"PCI\VEN_10DE&DEV_1FB0", "32.0.16.2101") == "621.01" && Device("NVIDIA A100", "GPU", "32.0.16.2101", "Hardware") == "621.01" &&
             Device("NVIDIA USB Type-C Port Policy Controller", @"PCI\VEN_10DE&DEV_1AD9", "1.52.831.832") == "1.52.831.832" &&
@@ -577,5 +597,21 @@ public partial class MainWindow
         Check(Action.Content.ToString() == "Update Applications (5)", "Scoped updates");
         group = 0; ShowSummary();
         Note("Offline parser, eligibility and refresh tests passed");
+    }
+}
+
+sealed class PageHandler(System.Net.HttpStatusCode status, string host, Stream body) : System.Net.Http.HttpMessageHandler
+{
+    protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request, CancellationToken token) => Task.FromResult(
+        new System.Net.Http.HttpResponseMessage(status) { Content = new System.Net.Http.StreamContent(body), RequestMessage = new(System.Net.Http.HttpMethod.Get, $"https://{host}/") });
+}
+
+// Sends the text, then nothing until the reader gives up.
+sealed class StalledStream(string text) : MemoryStream(System.Text.Encoding.UTF8.GetBytes(text))
+{
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
+    {
+        if (Position == Length) await Task.Delay(Timeout.Infinite, token);
+        return Read(buffer.Span);
     }
 }
