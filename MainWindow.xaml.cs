@@ -48,7 +48,7 @@ public partial class MainWindow : Window
         Entry? App(Entry update)
         {
             var copies = rows.Where(x => x.Group == update.Group && x.Package == update.Package).ToList();
-            return rows.Find(x => x.Group == update.Group && x.Key != "" && x.Key == update.Key) ?? copies.Find(x => x.Key == update.Key) ??
+            return rows.Find(x => x.Group == update.Group && x.Key != "" && x.Key == update.Key) ??
                 (copies.Where(x => x.Ready && x.Target == update.Target).ToList() is [var offer] ? offer : copies is [var only] ? only : null);
         }
     }
@@ -982,7 +982,12 @@ public partial class MainWindow : Window
                     }
                     if (offers.OptionalProblem != "") Note("Windows verification • " + offers.OptionalProblem);
                     // A search that outlasted its limit can't be repeated until it ends.
-                    if (!search.Done) return open;
+                    if (!search.Done)
+                    {
+                        // One early listing doesn't show that an update is waiting for a restart.
+                        foreach (var update in open.Keys.Where(x => open[x] == StillListed).ToList()) open[update] = unknown;
+                        return open;
+                    }
                 }
                 catch (Exception ex) when (ex is not (OperationCanceledException or TimeoutException))
                 {

@@ -484,6 +484,13 @@ public partial class MainWindow
                 release.Set();
                 await windowsSearch!.All!;
                 release.Reset();
+                restartPending = () => true;
+                Check(await Confirm(true, (x, optional) => optional ? Slow(true) : [x]) is (false, 1, _) && items is [{ State: "Review" }] && awaitingRestart.Count == 0, "One listing with a stuck optional search isn't a restart");
+                restartPending = () => false;
+                windowsRestart = false;
+                release.Set();
+                await windowsSearch!.All!;
+                release.Reset();
                 Check(await Confirm(false, (_, _) => Slow(true)) is (false, 1, _), "A slow standard search stays unconfirmed");
                 var joined = WindowsSearch();
                 Check(joined.All != null && !joined.Done, "A scan adds the optional search to one still running");
@@ -623,6 +630,13 @@ public partial class MainWindow
                 items = [updated, Copy("new-key")];
                 KeepRestarts(items);
                 Check(items.SequenceEqual([updated, restartApp]), "Another copy of the app stays listed");
+                // Apps that WinGet lists without a registry entry have no key.
+                var unkeyed = Copy("");
+                (updated.Key, awaitingRestart[0]) = ("", unkeyed);
+                items = [updated, Copy("")];
+                KeepRestarts(items);
+                Check(items.SequenceEqual([updated, unkeyed]), "An app without a key replaces its own offer");
+                awaitingRestart[0] = restartApp;
                 var secondApp = Copy("second");
                 awaitingRestart.Add(secondApp);
                 items = [];
