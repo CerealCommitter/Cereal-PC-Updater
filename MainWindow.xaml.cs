@@ -753,7 +753,7 @@ public partial class MainWindow : Window
         lastSuccess = "";
         stopAfterCurrent = false;
         var succeeded = new List<Entry>();
-        bool blocked = false, initiated = false, uncertainInstaller = false;
+        bool blocked = false, initiated = false, uncertainInstaller = false, triedWindows = false, restartReported = false;
         var restart = new HashSet<Entry>();
         void Review(Entry item, string reason)
         {
@@ -797,7 +797,13 @@ public partial class MainWindow : Window
                     }
                     dispatched = true;
                     // A Windows search from before this installation is out of date, even if verification never runs.
-                    if (entry.UpdateId != "") outdatedSearch = windowsSearch;
+                    // So is a restart check that is still running.
+                    if (entry.UpdateId != "")
+                    {
+                        outdatedSearch = windowsSearch;
+                        restartCheck = null;
+                        triedWindows = true;
+                    }
                     try
                     {
                         if (await InstallOne(entry, view, install)) restart.Add(entry);
@@ -854,6 +860,9 @@ public partial class MainWindow : Window
             }
 
             session?.Dispose();
+            // A failed update can need a restart too.
+            if (triedWindows) restartReported = await KbArticles.Within(RestartCheck(), false, TimeSpan.FromSeconds(5), lifetime.Token);
+            windowsRestart |= restartReported;
             if (succeeded.Count == 0) return;
             view.Verify(succeeded);
             Status("Checking installed versions", "Verifying updated apps and Windows offers…", "View progress", true);
@@ -902,12 +911,11 @@ public partial class MainWindow : Window
             if (patches.Count > 0)
             {
                 var unconfirmed = await VerifyWindows(patches, lifetime.Token);
-                windowsRestart |= await KbArticles.Within(RestartCheck(), false, TimeSpan.FromSeconds(5), lifetime.Token);
                 foreach (var update in patches)
                 {
                     if (unconfirmed.TryGetValue(update, out var reason))
                     {
-                        if (reason == StillListed && windowsRestart && !lifetime.IsCancellationRequested)
+                        if (reason == StillListed && (restartReported || restart.Any(x => x.UpdateId != "")) && !lifetime.IsCancellationRequested)
                         {
                             AwaitRestart(update);
                             restart.Add(update);

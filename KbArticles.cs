@@ -98,17 +98,22 @@ static class KbArticles
         if (response.RequestMessage?.RequestUri?.Host != "support.microsoft.com") return null;
         if (response.StatusCode == HttpStatusCode.NotFound) return new(false, "");
         if (!response.IsSuccessStatusCode) return null;
-        // The title is near the top. Stop there instead of downloading the whole article.
+        // The title and article number are near the top. Stop there instead of downloading the whole article.
         await using var stream = await response.Content.ReadAsStreamAsync(token);
         var page = new byte[65536];
+        string title = "";
         for (int length = 0; length < page.Length;)
         {
             int read = await stream.ReadAsync(page.AsMemory(length), token);
             if (read == 0) break;
             length += read;
-            var title = Regex.Match(Encoding.UTF8.GetString(page, 0, length), @"<title(\s[^>]*)?>(?<text>[^<]*)</title", RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
-            if (title.Success) return title.Groups["text"].Value is var text && Mentions(text, kb) ? new(true, text) : new(false, "");
+            string html = Encoding.UTF8.GetString(page, 0, length);
+            if (title == "") title = Regex.Match(html, @"<title(\s[^>]*)?>(?<text>[^<]*)</title", RegexOptions.IgnoreCase | RegexOptions.NonBacktracking).Groups["text"].Value;
+            if (title == "") continue;
+            if (Mentions(title, kb)) return new(true, title);
+            // Some titles leave the number out, such as "Windows Security app update".
+            if (html.Contains($"name=\"awa-kb_id\" content=\"{kb[2..]}\"", StringComparison.OrdinalIgnoreCase)) return new(true, $"{kb}: {title.Trim()}");
         }
-        return null;
+        return title == "" ? null : new(false, "");
     }
 }

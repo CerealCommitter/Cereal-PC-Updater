@@ -451,6 +451,21 @@ public partial class MainWindow
                 for (int i = 0; i < 250 && !log[0].Contains("checking again"); i++) await Task.Delay(20);
                 tracking!.Cancel();
                 Check(await stopping.WaitAsync(TimeSpan.FromSeconds(5)) is (false, 1, _) && items is [{ State: "Review" }] && awaitingRestart.Count == 0, "Stopping verification isn't a restart");
+                restartPending = () => false;
+                windowsRestart = true;
+                windowsRetries = [TimeSpan.Zero, TimeSpan.Zero];
+                Check(await Confirm(false, Listed) is (false, 3, _) && items is [{ State: "Review" }] && awaitingRestart.Count == 0, "An app's restart doesn't explain a listed Windows update");
+                windowsRestart = false;
+                // A check from before the installation is still running. Its answer is out of date.
+                var oldCheck = new TaskCompletionSource<bool>();
+                restartCheck = oldCheck.Task;
+                restartPending = () => true;
+                Entry failing = new() { Group = "Windows", Name = "Failing patch", UpdateId = "z.1", Target = "KB3", State = "Update", Source = "Windows Update" };
+                items = [failing];
+                await RunUpdates([failing], (_, _) => Task.FromException<bool>(new Exception("Install failed")), () => Task.FromResult(catalog));
+                lastResults!.Window.Close();
+                oldCheck.SetResult(false);
+                Check(windowsRestart && failing.State == "Update" && awaitingRestart.Count == 0, "A failed Windows update can need a restart");
                 windowsRetries = [TimeSpan.Zero, TimeSpan.Zero];
                 restartPending = () => false;
                 windowsRestart = false;
