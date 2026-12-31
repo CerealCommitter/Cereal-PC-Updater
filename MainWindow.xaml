@@ -140,7 +140,7 @@
       <DataGrid x:Name="Table" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column" CanUserResizeColumns="False" CanUserReorderColumns="False" CanUserResizeRows="False" RowHeight="54" BorderThickness="0" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#EDF0F6" Background="White" SelectionMode="Single" MouseDoubleClick="OpenRow" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
        <DataGrid.Columns>
         <DataGridTemplateColumn Width="46">
-         <DataGridTemplateColumn.Header><CheckBox x:Name="SelectAll" AutomationProperties.Name="Select visible updates" Margin="11,0,0,0" VerticalAlignment="Center" Click="SelectVisible" ToolTip="Select visible updates"/></DataGridTemplateColumn.Header>
+         <DataGridTemplateColumn.Header><CheckBox x:Name="SelectAll" AutomationProperties.Name="Select visible automatic updates" Margin="11,0,0,0" VerticalAlignment="Center" Click="SelectVisible" ToolTip="Select visible automatic updates"/></DataGridTemplateColumn.Header>
          <DataGridTemplateColumn.CellTemplate><DataTemplate><CheckBox HorizontalAlignment="Center" IsChecked="{Binding Chosen,Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding Ready}" Click="Toggle"/></DataTemplate></DataGridTemplateColumn.CellTemplate>
         </DataGridTemplateColumn>
         <DataGridTemplateColumn Header="Name" Width="2.1*" SortMemberPath="Name"><DataGridTemplateColumn.CellTemplate><DataTemplate>
@@ -170,8 +170,13 @@
                   Padding="7,4" Margin="6,0,0,0" FontSize="12" Foreground="#075F72" Background="#F0FAFB" BorderBrush="#B8E5E9"/>
          </StackPanel>
          <DataTemplate.Triggers>
-          <DataTrigger Binding="{Binding Ready}" Value="True">
+          <DataTrigger Binding="{Binding Automatic}" Value="True">
            <Setter TargetName="StateLabel" Property="Visibility" Value="Collapsed"/>
+          </DataTrigger>
+          <DataTrigger Binding="{Binding Optional}" Value="True">
+           <Setter TargetName="UpdateOne" Property="Margin" Value="8,0,0,0"/>
+          </DataTrigger>
+          <DataTrigger Binding="{Binding Ready}" Value="True">
            <Setter TargetName="UpdateOne" Property="Visibility" Value="Visible"/>
           </DataTrigger>
           <DataTrigger Binding="{Binding CanOpenStore}" Value="True">

@@ -209,7 +209,8 @@ public partial class MainWindow
             filter == " and DeploymentAction='OptionalInstallation'" ? [Offered("a.1"), Offered("b.1")] : throw new Exception(filter));
         check(windows is { OptionalProblem: "", Updates: [{ UpdateId: "a.1", Automatic: true, NeedsReview: false }, { UpdateId: "b.1", Ready: true, Automatic: false, NeedsReview: true, DisplayState: "Optional" }] },
             "Optional Windows updates");
-        check(WindowsUpdates.Combine([Offered("a.1")], _ => throw new Exception("offline")) is { OptionalProblem: "offline", Updates.Count: 1 },
+        check(WindowsUpdates.Combine([Offered("a.1")], _ => throw new Exception("offline")) is { OptionalProblem: "offline", Updates.Count: 1 } &&
+            WindowsUpdates.Combine([], _ => throw new Exception("")).OptionalProblem != "",
             "A failed optional search keeps the other updates");
         var lookups = new List<string>();
         int Lookup(bool optional) => WindowsUpdates.Find(filter => { lookups.Add(filter); return filter.Contains("OptionalInstallation") == optional ? 1 : 0; }, x => x, Guid.Empty, 7);

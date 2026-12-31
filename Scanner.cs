@@ -47,7 +47,7 @@ public sealed class Entry : System.ComponentModel.INotifyPropertyChanged
     public string PublisherVersion { get; set; } = "";
     public string UpdateId { get; set; } = "";
     // Offered by Windows as an optional update. It installs only when picked individually.
-    internal bool Optional { get; set; }
+    public bool Optional { get; set; }
     internal string InstallScope { get; set; } = "";
     internal bool NeedsAdmin => UpdateId != "" || InstallScope == "machine";
     public string Source { get; set; } = "Local inventory";
@@ -85,7 +85,7 @@ public sealed class Entry : System.ComponentModel.INotifyPropertyChanged
     public bool CanOpenStore => ClientUpdate || StoreDetected && (LauncherUpdate || NeedsReview || IsClient);
     internal bool AwaitingCheck { get; set; }
     public bool Ready => !AwaitingCheck && Target.Length > 0 && Group != "Games" && !LauncherInstaller;
-    internal bool Automatic => Ready && !Optional;
+    public bool Automatic => Ready && !Optional;
     public string VersionText(string version) => version.Length == 0 ? "—" : Store == "Steam" ? "Build " + version : Nvidia.DriverNumber(this, version) ?? version;
     public bool Chosen { get; set; }
     public string Installed => (AwaitingCheck && Current != "" ? "Last known " : "") + VersionText(Current);
@@ -93,8 +93,8 @@ public sealed class Entry : System.ComponentModel.INotifyPropertyChanged
         (Store == "Steam" && LauncherUpdate && PublisherVersion == "" ? "Not reported" : VersionText(PublisherVersion));
     public string Subtitle => DownloadProgress != "" ? $"Steam  ·  {DownloadProgress}" : Policy != "" ? Store + "  ·  " + Policy : string.IsNullOrWhiteSpace(Maker) ? Group : Maker;
     public string Glyph => Group switch { "Games" => "\uE7FC", "Windows" => "\uE950", "Hardware" => "\uE7F4", "Drivers" => "\uE950", _ => "\uECAA" };
-    public string Ink => Ready ? "#5341CC" : State == "Checked" && !NeedsReview ? "#097665" : NeedsReview ? "#A45209" : LauncherUpdate || ClientUpdate ? "#096879" : "#54647D";
-    public string Fill => Ready ? "#EFEBFF" : State == "Checked" && !NeedsReview ? "#DDF7F0" : NeedsReview ? "#FFF1DC" : LauncherUpdate || ClientUpdate ? "#DCF5F7" : "#EEF2F7";
+    public string Ink => Automatic ? "#5341CC" : State == "Checked" && !NeedsReview ? "#097665" : NeedsReview ? "#A45209" : LauncherUpdate || ClientUpdate ? "#096879" : "#54647D";
+    public string Fill => Automatic ? "#EFEBFF" : State == "Checked" && !NeedsReview ? "#DDF7F0" : NeedsReview ? "#FFF1DC" : LauncherUpdate || ClientUpdate ? "#DCF5F7" : "#EEF2F7";
     public string Tile => Store == "Steam" ? "#DDEEFF" : Store == "Epic" ? "#E6E9F1" : Group switch { "Windows" => "#DCF0FF", "Hardware" => "#FFEAD8", "Drivers" => "#D7F5F3", _ => "#ECEAFF" };
     public string TileInk => Store == "Steam" ? "#165B91" : Store == "Epic" ? "#1E293B" : Group switch { "Windows" => "#137ED2", "Hardware" => "#BE6217", "Drivers" => "#098781", _ => "#574DD1" };
     ImageSource? logo;

@@ -75,7 +75,7 @@ static class WindowsUpdates
             }
             return new(found);
         }
-        catch (Exception ex) { return new(found, ex.Message); }
+        catch (Exception ex) { return new(found, string.IsNullOrWhiteSpace(ex.Message) ? "Optional update search failed." : ex.Message); }
     }
     // A pinned optional update is also left out of the standard search.
     internal static T Find<T>(Func<string, T> search, Func<T, int> count, Guid id, int revision)

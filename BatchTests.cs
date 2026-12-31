@@ -482,6 +482,24 @@ public partial class MainWindow
                 Check(!waiting.IsCompleted, "Wait for a search from before the installation");
                 earlier.SetException(new Exception("Old search failed"));
                 Check(await waiting is (true, 1, _), "Search again after the earlier search ends");
+                earlier = new();
+                windowsSearch = new(earlier.Task, null);
+                waiting = Confirm(false, Listed);
+                earlier.SetResult([]);
+                Check(await waiting is (false, 3, _), "An earlier result can't verify an update");
+                windowsSearch = new(new TaskCompletionSource<List<Entry>>().Task, null);
+                waiting = Confirm(false, Gone);
+                tracking!.Cancel();
+                Check(await waiting.WaitAsync(TimeSpan.FromSeconds(5)) is (false, 0, _), "Stop waiting for an earlier search");
+                windowsSearch = null;
+
+                int before = problems;
+                var found = new List<Entry>();
+                Check(await AddWindows(found, WindowsSearches.Start(filter => filter == "" ? [late] : throw new Exception("Optional offline"), true), default) &&
+                    found.SequenceEqual([late]) && problems == before + 1 && logIssues.Contains(log[0]) && log[0].Contains("Optional offline"), "A failed optional search is an issue and keeps standard updates");
+                Check(!await AddWindows(found, WindowsSearches.Start(_ => throw new Exception("Standard offline"), true), default) &&
+                    found.Count == 1 && problems == before + 2 && log[0].Contains("Standard offline"), "A failed standard search is an issue");
+                problems = before;
 
                 var choice = new Entry { Group = "Windows", Name = "Optional patch", UpdateId = "b.1", Target = "KB2", Optional = true, State = "Optional" };
                 var standard = new Entry { Group = "Windows", Name = "Standard patch", UpdateId = "c.1", Target = "KB3", State = "Update" };
@@ -489,6 +507,19 @@ public partial class MainWindow
                 (group, tab) = (0, 0);
                 Query.Clear();
                 ShowSummary();
+                Check(visible.SequenceEqual([standard, choice]), "Automatic updates come first");
+                void Row(Entry entry, bool label)
+                {
+                    Table.UpdateLayout();
+                    var row = (DataGridRow)Table.ItemContainerGenerator.ContainerFromItem(entry);
+                    Check(Find<Button>(row).Single(x => x.Name == "UpdateOne").IsVisible && Find<Border>(row).Single(x => x.Name == "StateLabel").IsVisible == label &&
+                        (!label || Find<TextBlock>(row).Any(x => x.IsVisible && x.Text == "Optional")), "Status column for " + entry.Name);
+                }
+                Row(standard, false);
+                Row(choice, true);
+                captureView("optional.local.png", (FrameworkElement)Content);
+                CancelConfirmation(false);
+                Check(!ConfirmUpdates([choice]) && confirmation.Contains("Optional patch   •   Optional"), "Confirmation names an optional update");
                 SelectAll.IsChecked = true;
                 SelectVisible(SelectAll, new RoutedEventArgs());
                 Check(!choice.Chosen && standard.Chosen && Equals(Action.Content, "Update all on PC (1)"), "Update all and select all leave optional updates out");
@@ -505,7 +536,7 @@ public partial class MainWindow
                 Check(!SelectAll.IsEnabled && Equals(Action.Content, "Review items"), "An optional update alone needs review");
                 choice.Chosen = true;
                 Selection();
-                Check(SelectAll is { IsEnabled: true, IsChecked: true }, "A ticked optional update can be cleared");
+                Check(SelectAll is { IsEnabled: true, IsChecked: true } && Selected.IsEnabled && Equals(Selected.Content, "Update selected (1)"), "A ticked optional update can be cleared");
                 SelectAll.IsChecked = false;
                 SelectVisible(SelectAll, new RoutedEventArgs());
                 Check(!choice.Chosen && !SelectAll.IsEnabled, "Clear a ticked optional update");

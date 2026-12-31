@@ -267,7 +267,7 @@ public partial class MainWindow : Window
             _ => true
         }) &&
             $"{x.Name} {x.Maker} {x.Current} {x.Installed} {x.Latest} {x.Package} {x.Target} {x.Group} {x.State} {x.DisplayState} {x.Policy} {x.PublisherVersion}".Contains(Query.Text.Trim(), StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(x => x.Ready).ThenByDescending(x => x.LauncherUpdate || x.ClientUpdate).ThenByDescending(x => x.IsClient)
+            .OrderByDescending(x => x.Automatic).ThenByDescending(x => x.Ready).ThenByDescending(x => x.LauncherUpdate || x.ClientUpdate).ThenByDescending(x => x.IsClient)
             .ThenByDescending(x => x.NeedsReview).ThenBy(x => x.Name).ToList();
         if (incremental)
         {
@@ -381,19 +381,7 @@ public partial class MainWindow : Window
         catch (Exception ex) { Issue("WinGet", ex); }
         foreach (var error in await Scanner.Publishers(local)) Issue("Publisher", new Exception(error));
         Note($"Direct publisher checks • {local.Count(x => x.PublisherVersion != "")} versions received");
-        try
-        {
-            var wu = await windows.Offers(windowsLimit, skip.Token);
-            WindowsUpdates.MatchDrivers(wu.Updates, local);
-            local.AddRange(wu.Updates);
-            windowsChecked = true;
-            int optional = wu.Updates.Count(x => x.Optional);
-            Note($"Windows Update • {wu.Updates.Count - optional} applicable updates, {optional} optional");
-            if (wu.OptionalProblem != "") Issue("Windows Update optional updates", new Exception(wu.OptionalProblem));
-        }
-        catch (OperationCanceledException) { Issue("Windows Update", new Exception("Check skipped. Scan again to retry.")); }
-        catch (TimeoutException) { Issue("Windows Update", new Exception("Search timed out. Scan again to retry.")); }
-        catch (Exception ex) { Issue("Windows Update", ex); }
+        try { windowsChecked = await AddWindows(local, windows, skip.Token); }
         finally { skipWindows = null; Action.IsEnabled = false; Action.Content = "Scanning…"; }
         ApplyLauncherReleases(await releases);
         if (catalogLoaded) Note($"WinGet • {local.Count(x => x.Ready && x.Package != "")} upgrades");
@@ -403,6 +391,24 @@ public partial class MainWindow : Window
         pcTime = DateTime.Now;
         if (installView == null) ShowSummary();
         return windowsChecked;
+    }
+
+    async Task<bool> AddWindows(List<Entry> local, WindowsSearches windows, CancellationToken token)
+    {
+        try
+        {
+            var wu = await windows.Offers(windowsLimit, token);
+            WindowsUpdates.MatchDrivers(wu.Updates, local);
+            local.AddRange(wu.Updates);
+            int optional = wu.Updates.Count(x => x.Optional);
+            Note($"Windows Update • {wu.Updates.Count - optional} applicable updates, {optional} optional");
+            if (wu.OptionalProblem != "") Issue("Windows Update optional updates", new Exception(wu.OptionalProblem));
+            return true;
+        }
+        catch (OperationCanceledException) { Issue("Windows Update", new Exception("Check skipped. Scan again to retry.")); }
+        catch (TimeoutException) { Issue("Windows Update", new Exception("Search timed out. Scan again to retry.")); }
+        catch (Exception ex) { Issue("Windows Update", ex); }
+        return false;
     }
 
     static string UpdateCount(int count, string kind) => $"{count} {kind} update{(count == 1 ? "" : "s")}";
@@ -1007,6 +1013,7 @@ public partial class MainWindow : Window
         string windows = Nvidia.DriverNumber(x, x.Current) == null ? "" : $"\nWindows driver version     {x.Current}";
         string available = x.Ready && x.PublisherVersion == "" ? "Available" : x.ClientRelease?.Label ?? "Available";
         panel.Children.Add(PanelText($"{x.Name}\n{x.Group}   •   {x.Subtitle}\nStatus     {x.DisplayState}\n\nInstalled     {x.Installed}{windows}\n{available}     {x.Latest}{release}\n\n{x.Source}\n{x.Key}"));
+        if (x.Optional) panel.Children.Add(PanelText("Windows offers this as an optional update. Update all leaves it out. Install it if you need what it fixes."));
         if (x.ClientRelease != null)
             panel.Children.Add(Btn(LauncherVersions.Xbox(x) ? "Open Microsoft Store" : "Open Ubisoft Connect", () => OpenPublisher(x)));
         if (x.StoreDetected)
@@ -1019,7 +1026,6 @@ public partial class MainWindow : Window
         if (x.Help != "") panel.Children.Add(Btn(x.Key == "BIOS" ? "View BIOS at ASRock" : "View release at NVIDIA", () => Open(x.Help)));
         if (x.Package.StartsWith("Google.Chrome")) panel.Children.Add(Btn("Open Chrome update instructions", () => Open("https://support.google.com/chrome/answer/95414")));
         if (x.Group is "Windows" or "Drivers" or "Hardware") panel.Children.Add(Btn("Open Windows Update", () => Open("ms-settings:windowsupdate")));
-        if (x.Optional) panel.Children.Add(PanelText("Windows offers this as an optional update. Update all leaves it out. Install it if you need what it fixes."));
         bool canInstall = x.Ready && !busy;
         bool canRequest = !busy && GameUpdates.Eligible(x);
         if (!Dialog("Item details", panel, canInstall ? "Update" : canRequest ? x.GameButton : null)) return;
