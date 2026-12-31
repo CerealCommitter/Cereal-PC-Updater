@@ -92,6 +92,27 @@ public partial class MainWindow
         Check(!ConfirmUpdates(batch) && confirmation.Contains("only once") && confirmation.Contains("3 updates marked Administrator") &&
             confirmation.Contains("Your account"), "Missing single approval warning");
 
+        var photo = App("PhotoCraft");
+        photo.Package = "ArtCraft.PhotoCraft";
+        photo.Target = "0.25.0";
+        photo.InstallScope = "machine";
+        CancelConfirmation(false);
+        Check(!ConfirmUpdates([photo]) && confirmation.Contains("installed for everyone") &&
+            confirmation.Contains("Administrator approval required"), "Explain PhotoCraft installation scope before approval");
+        var wsl = App("Windows Subsystem for Linux");
+        wsl.Package = "Microsoft.WSL";
+        InstallerCompatibility.Manual(wsl, "Use WSL");
+        string[] actions = [];
+        _ = Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+        {
+            var dialog = OwnedWindows.Cast<Window>().Single(x => x.Title == "Item details");
+            actions = Find<Button>(dialog).Where(x => x.IsVisible).Select(x => x.Content).OfType<string>().ToArray();
+            dialog.DialogResult = false;
+        }));
+        Show(wsl);
+        Check(actions.Contains("Update with WSL") && actions.Contains("Publisher instructions") && !actions.Contains("Update"),
+            "Manual WSL details must offer the native action without an automatic WinGet retry");
+
         var pruning = new List<Entry>(batch) { App("Uncertain") };
         static IEnumerable<T> Find<T>(DependencyObject root) where T : DependencyObject
         {
@@ -426,6 +447,7 @@ public partial class MainWindow
         Check(!UpdateErrors.Describe(sample, "Installer failed with exit code: 5", "").Contains("denied") &&
             UpdateErrors.Describe(sample, "Installer failed with exit code: 5", "Access is denied").Contains("denied"),
             "Ambiguous installer exit codes require supporting evidence");
+        await CompatibilityTests();
         bool wrapped = false;
         foreach (var (buttonText, expected) in new[] { ("Skip and continue", RunningChoice.Skip),
             ("Cancel remaining updates", RunningChoice.Cancel), ("Close and update", RunningChoice.Close),
@@ -484,6 +506,31 @@ public partial class MainWindow
         var original = items;
         try
         {
+            // Exercise the helper queue without elevation. Inject the two
+            // rejections after the helper has consumed each simulated job.
+            var noScope = App("Unspecified");
+            var after = App("Editor");
+            noScope.InstallScope = after.InstallScope = "machine";
+            items = [photo, noScope, after];
+            using (var probe = new BatchSession(items, probe: true))
+            {
+                await RunUpdates(items, async (item, status) =>
+                {
+                    await probe.Install(item, status);
+                    if (item != after) throw new BatchInstallException("0x8A150010", "No applicable installer");
+                    return false;
+                }, () => Task.FromResult(catalog), probe);
+            }
+            var summaryView = lastResults!;
+            Check(photo.NeedsReview && !photo.Ready && !photo.Chosen && photo.Latest == "0.25.0" &&
+                noScope.Ready && after.Current == "2.0" && !after.AwaitingCheck && Equals(summaryView.Retry.Content, "Retry failed (1)"),
+                "Keep PhotoCraft scoped, allow an individual retry, and complete later administrator jobs");
+            CancelConfirmation(false);
+            summaryView.Retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(confirmation.Contains("Unspecified") && !confirmation.Contains("PhotoCraft") &&
+                !Scanner.UpgradeCommand(noScope).ArgumentList.Contains("--scope") && summaryView.Window.IsVisible,
+                "Single retry must ask for confirmation without the batch scope filter");
+            summaryView.Window.Close();
             var verification = new TaskCompletionSource<string>();
             var backgroundTask = RunUpdates([App("Editor"), App("Player")], (_, _) => Task.FromResult(false), () => verification.Task);
             var results = installView!.Window;

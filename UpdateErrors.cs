@@ -6,6 +6,13 @@ namespace ComputerUpdater;
 
 internal static class UpdateErrors
 {
+    // WinGet's scope filter can hide an otherwise applicable package or installer.
+    internal static bool NoMatch(string output) =>
+        Regex.IsMatch(output, @"^0x8A1500(?:10|14)\b", RegexOptions.IgnoreCase);
+
+    internal static bool NeedsManualReview(string output) =>
+        NoMatch(output) || Regex.IsMatch(output, @"^0x8A15011[34]\b", RegexOptions.IgnoreCase);
+
     // Only read the exact package/version log named by WinGet, under its local diagnostics folder.
     // Never follow an arbitrary installer-provided path or include log contents in the UI.
     internal static string LogEvidence(Entry entry, string output, string localRoot)
@@ -49,6 +56,8 @@ internal static class UpdateErrors
         bool Has(string phrase) => lines.Contains(phrase, StringComparison.OrdinalIgnoreCase);
         if (code is "0X8A150011" || Has("hash does not match"))
             return "The download failed its integrity check. Scan again for a verified installer.";
+        if (exit == "1603" && Has("already installed for everyone") && Has("ALLUSERS=1"))
+            return "Setup requires an all-users update. Keep the existing installation and choose Everyone in the publisher’s installer.";
         if (code is "0X8A150101" or "0X8A150103" or "0X8A150111" || exit == "32" ||
             Has("is currently running") || Has("is still running") || Has("close all instances") || Has("being used by another process"))
             return RunningApplications.Greenshot(item)
@@ -70,10 +79,18 @@ internal static class UpdateErrors
             return "WinGet needs an agreement reviewed. Open the app’s installer or review the terms in WinGet.";
         if (code is "0X8A150104" or "0X8A150110")
             return "Setup couldn’t install a required component. Check the publisher’s prerequisites.";
-        if (code is "0X8A15002B" or "0X8A150014" or "0X8A15010D" or "0X8A15010E" || Has("no longer applicable"))
+        if (code == "0X8A150014")
+            return "WinGet couldn’t match the installed package. Scan again to verify the version. " + InstallerCompatibility.Advice(item.Package);
+        if (code is "0X8A15002B" or "0X8A15010D" or "0X8A15010E" || Has("no longer applicable"))
             return "This update may already be installed. Scan again to check the current version.";
-        if (code is "0X8A150010" or "0X8A150113" or "0X8A150114")
-            return "WinGet couldn’t find a compatible installer. Check the publisher’s update options.";
+        if (code == "0X8A150113")
+            return "This package doesn’t support your system. " + InstallerCompatibility.Advice(item.Package);
+        if (code == "0X8A150114")
+            return "This installer can’t upgrade an existing installation. " + InstallerCompatibility.Advice(item.Package);
+        if (code == "0X8A150010")
+            return "WinGet couldn’t find a compatible installer for this installation. " + InstallerCompatibility.Advice(item.Package);
+        if (exit == "1603")
+            return "Windows Installer reported error 1603. Check the installer log in Activity for the reason.";
         if (Has("administrator helper unavailable"))
             return "The administrator helper couldn’t start. Scan again and retry.";
         if (item.UpdateId != "")

@@ -38,6 +38,17 @@ Preview builds are excluded. If an update is running or another dialog is open w
 3. **Automatic** lists upgrades that **Update all** installs. On Overview, **Windows** shows patches, optional updates and drivers offered by Windows Update, including any waiting for a restart or another check. They also count as automatic or manual. **Games** shows pending game updates. **Launchers** shows pending client and launcher component updates, including Ubisoft Connect Services. **Manual** lists what **Update all** leaves to you: newer publisher releases, uncertain builds, repair requests, incomplete checks and optional Windows updates. The Games page calls this tab **Review**. Double-click a row for the details and source. The Games sidebar count excludes launchers and their components.
 4. Click **Update** to confirm a single package. **Update all on PC** covers the entire automatic list, including rows hidden by search. The corresponding buttons inside categories cover just that category. **Update selected** can include checked rows from multiple categories. Review the confirmation list and save work before installing.
 
+### When WinGet lists an incompatible update
+
+WinGet can list a newer version even when it has no installer for your copy. For Docker Desktop and ArtCraft Launcher, the updater checks whether WinGet offers an installer for the same Windows account or for everyone on the PC. For a machine-wide PowerShell 7 MSI installation, it checks for an MSI upgrade before treating an MSIX release as an automatic update.
+
+When these checks identify a mismatch, the version stays visible under **Manual**. Open the row to read the reason and follow **Publisher instructions**. The updater won’t uninstall a copy, change who it’s installed for or switch package formats to make the update work.
+
+Some installers don’t specify whether they’re for one account or everyone. If WinGet finds no match using the batch settings, try **Retry failed** when only that app failed. If several failed, choose **Update** on each row individually. A single update lets WinGet detect the installation, except when PhotoCraft requires an all-users installer. If WinGet still finds no match, the offer moves to **Manual** until the next scan.
+
+- For PhotoCraft 0.25.0, the updater checks that the existing installation is for everyone and requests the same setting from the MSI. This applies to individual and batch updates.
+- For Windows Subsystem for Linux, save Linux and Docker work first. Open item details and choose **Update with WSL** to confirm Microsoft’s `wsl.exe --update` command. This requests the latest WSL release and leaves packages inside Linux distributions alone. The updater checks `wsl --version` and accepts a newer installed version that meets or exceeds the WinGet offer. If verification is inconclusive, check `wsl --version` in Windows Terminal and scan again. To retry a canceled or failed native update, choose **Update with WSL** again in item details.
+
 ### Tracking an update
 
 ![Example download progress with speed and time remaining](progress.png)
