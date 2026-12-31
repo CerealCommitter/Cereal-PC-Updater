@@ -27,15 +27,18 @@ sealed record WindowsSearches(Task<List<Entry>> Standard, Task<WindowsOffers>? A
 {
     internal bool Done => All?.IsCompleted ?? Standard.IsCompleted;
 
-    internal async Task Ended() =>
-        await ((Task?)All ?? Standard).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-
-    internal static WindowsSearches Start(Func<string, List<Entry>> search, bool optional, Task<List<Entry>>? standard = null)
+    internal static WindowsSearches Start(Func<string, List<Entry>> search, bool optional, Task<List<Entry>>? standard = null, Task? previousOptional = null)
     {
         var first = standard ?? Task.Run(() => search(""));
         _ = first.ContinueWith(t => _ = t.Exception, TaskScheduler.Default);
         if (!optional) return new(first, null);
-        var all = Task.Run(async () => WindowsUpdates.Combine(await first, search));
+        var all = Task.Run(async () =>
+        {
+            var found = await first;
+            // Only one optional search runs at a time, even if an earlier one is stuck.
+            if (previousOptional != null) await previousOptional.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            return WindowsUpdates.Combine(found, search);
+        });
         _ = all.ContinueWith(t => _ = t.Exception, TaskScheduler.Default);
         return new(first, all);
     }

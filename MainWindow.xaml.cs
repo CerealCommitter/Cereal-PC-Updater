@@ -21,6 +21,7 @@ public partial class MainWindow : Window
     LegendaryConnection? legendary;
     CancellationTokenSource? skipWindows, skipScopes;
     WindowsSearches? windowsSearch, outdatedSearch;
+    Task lastOptional = Task.CompletedTask;
     Func<string, List<Entry>> searchWindows = WindowsUpdates.Search;
     TimeSpan windowsLimit = TimeSpan.FromSeconds(120);
     TimeSpan[] windowsRetries = [TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(30)];
@@ -46,23 +47,21 @@ public partial class MainWindow : Window
         LayoutLaunchers();
     }
 
-    // Joins a search that is still running, and adds the optional search if that one lacks it.
+    // Joins a standard search that is still running. Finished results are never reused.
     WindowsSearches WindowsSearch(bool optional = true)
     {
-        var running = windowsSearch?.Done == false ? windowsSearch : null;
-        if (running != null && running == outdatedSearch)
+        var running = windowsSearch?.Standard.IsCompleted == false ? windowsSearch : null;
+        if (running != null && running != outdatedSearch && (running.All != null || !optional)) return running;
+        // One that began before an installation can't be used. Search again once it ends.
+        async Task<List<Entry>> Next()
         {
-            // It began before an installation. Search again once it ends.
-            async Task<List<Entry>> Next()
-            {
-                await running.Ended().ConfigureAwait(false);
-                return await Task.Run(() => searchWindows(""));
-            }
-            windowsSearch = WindowsSearches.Start(searchWindows, optional, Next());
+            await ((Task)running!.Standard).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            return await Task.Run(() => searchWindows(""));
         }
-        else if (running == null || optional && running.All == null)
-            windowsSearch = WindowsSearches.Start(searchWindows, optional, running?.Standard);
-        return windowsSearch!;
+        var standard = running == null ? null : running == outdatedSearch ? Next() : running.Standard;
+        windowsSearch = WindowsSearches.Start(searchWindows, optional, standard, lastOptional);
+        if (windowsSearch.All != null) lastOptional = windowsSearch.All;
+        return windowsSearch;
     }
     int group, tab;
     bool busy = true;
@@ -862,13 +861,7 @@ public partial class MainWindow : Window
         try
         {
             // A search from before the installation can't confirm it.
-            if (windowsSearch is { Done: false } earlier)
-            {
-                outdatedSearch = earlier;
-                await earlier.Ended().WaitAsync(windowsLimit, token).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
-            }
-            token.ThrowIfCancellationRequested();
-            if (windowsSearch?.Done == false) throw new TimeoutException("The previous search is still running.");
+            outdatedSearch = windowsSearch;
             for (int attempt = 0; ; attempt++)
             {
                 try

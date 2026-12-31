@@ -470,6 +470,21 @@ public partial class MainWindow
                 }
                 release.Set();
                 await windowsSearch!.All!;
+                release.Reset();
+                int standardRuns = 0, optionalRuns = 0;
+                searchWindows = filter =>
+                {
+                    if (filter == "") return [new() { UpdateId = $"run.{Interlocked.Increment(ref standardRuns)}" }];
+                    if (Interlocked.Increment(ref optionalRuns) == 1) Slow(true);
+                    return [];
+                };
+                var stuck1 = await WindowsSearch().Offers(windowsLimit, default);
+                var stuck2 = await WindowsSearch().Offers(windowsLimit, default);
+                Check(stuck1.Updates is [{ UpdateId: "run.1" }] && stuck2.Updates is [{ UpdateId: "run.2" }] && stuck2.OptionalProblem.Contains("timed out") && optionalRuns == 1,
+                    "A new scan repeats the standard search while an optional one is stuck");
+                Check(await Confirm(false, Gone) is (true, 1, _), "A stuck optional search doesn't block a standard update");
+                release.Set();
+                await lastOptional;
                 windowsLimit = realLimit;
                 windowsRetries = [TimeSpan.FromMinutes(5)];
                 var canceling = Confirm(false, Offline);
