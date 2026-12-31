@@ -16,6 +16,13 @@ public sealed class Entry : System.ComponentModel.INotifyPropertyChanged
 {
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
 
+    internal Entry Copy()
+    {
+        var copy = (Entry)MemberwiseClone();
+        copy.PropertyChanged = null;
+        return copy;
+    }
+
     internal bool ApplySteamRecord(Entry fresh)
     {
         if (Store != "Steam" || IsClient || Key != fresh.Key || Name != fresh.Name || SteamManifest != fresh.SteamManifest) return false;

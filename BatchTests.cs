@@ -444,7 +444,7 @@ public partial class MainWindow
 
                 using var release = new ManualResetEventSlim();
                 List<Entry> Slow(bool slow) { if (slow) release.Wait(TimeSpan.FromSeconds(20)); return []; }
-                windowsLimit = TimeSpan.FromMilliseconds(300);
+                windowsLimit = TimeSpan.FromSeconds(1);
                 Check(await Confirm(false, (_, optional) => Slow(optional)) is (true, 1, _), "A standard update doesn't wait for the optional search");
                 Check(await Confirm(true, (_, optional) => Slow(optional)) is (false, 1, _) && windowsSearch is { Done: false }, "A slow optional search stays unconfirmed");
                 release.Set();
@@ -459,19 +459,22 @@ public partial class MainWindow
                 var late = new Entry { UpdateId = "d.1" };
                 searchWindows = filter => { if (filter != "") Slow(true); return filter == "" ? [late] : []; };
                 var partial = await WindowsSearch().Offers(windowsLimit, default);
-                Check(partial.Updates.SequenceEqual([late]) && partial.OptionalProblem.Contains("timed out"), "Keep standard results when the optional search is slow");
+                Check(partial.Updates is [{ UpdateId: "d.1" }] && partial.Updates[0] != late && partial.OptionalProblem.Contains("timed out"), "Keep standard results when the optional search is slow");
                 using (var skipped = new CancellationTokenSource())
                 {
                     skipped.Cancel();
                     var kept = await windowsSearch!.Offers(windowsLimit, skipped.Token);
-                    Check(kept.Updates.SequenceEqual([late]) && kept.OptionalProblem.Contains("skipped"), "Keep standard results when the check is skipped");
+                    partial.Updates[0].Chosen = true;
+                    Scanner.Unconfirmed(partial.Updates[0], "Changed");
+                    Check(kept.Updates is [{ UpdateId: "d.1", Chosen: false, AwaitingCheck: false }] && (await windowsSearch.Offers(windowsLimit, skipped.Token)).Updates[0] is { Chosen: false, AwaitingCheck: false } && kept.OptionalProblem.Contains("skipped"), "Keep standard results when the check is skipped");
                 }
                 release.Set();
                 await windowsSearch!.All!;
                 windowsLimit = realLimit;
                 windowsRetries = [TimeSpan.FromMinutes(5)];
                 var canceling = Confirm(false, Offline);
-                while (!log[0].Contains("checking again")) await Task.Delay(20);
+                for (int i = 0; i < 250 && !log[0].Contains("checking again"); i++) await Task.Delay(20);
+                Check(log[0].Contains("checking again"), "Announce the next check");
                 tracking!.Cancel();
                 Check(await canceling.WaitAsync(TimeSpan.FromSeconds(5)) is (false, 1, _), "Stop waiting between checks");
                 windowsRetries = [TimeSpan.Zero, TimeSpan.Zero];
@@ -491,12 +494,28 @@ public partial class MainWindow
                 waiting = Confirm(false, Gone);
                 tracking!.Cancel();
                 Check(await waiting.WaitAsync(TimeSpan.FromSeconds(5)) is (false, 0, _), "Stop waiting for an earlier search");
+                var oldSearch = new TaskCompletionSource<List<Entry>>();
+                windowsSearch = outdatedSearch = new(oldSearch.Task, null);
+                searchWindows = filter => filter == "" ? [new() { UpdateId = "new.1" }] : [];
+                var next = WindowsSearch();
+                Check(next != outdatedSearch && !next.Standard.IsCompleted && WindowsSearch() == next, "A scan waits for a search from before an installation");
+                oldSearch.SetResult([late]);
+                Check((await next.Offers(TimeSpan.FromSeconds(10), default)).Updates is [{ UpdateId: "new.1" }], "A scan ignores results from before an installation");
                 windowsSearch = null;
+                using (var holdOptional = new ManualResetEventSlim())
+                {
+                    var optionalWait = Confirm(true, (_, optional) => { if (optional) holdOptional.Wait(TimeSpan.FromSeconds(20)); return []; });
+                    for (int i = 0; i < 250 && windowsSearch?.Standard.IsCompleted != true; i++) await Task.Delay(20);
+                    tracking!.Cancel();
+                    Check(await optionalWait.WaitAsync(TimeSpan.FromSeconds(5)) is (false, 1, _) && log.Take(4).Any(x => x.Contains("Stopped waiting.")) && !log.Take(4).Any(x => x.Contains("Check skipped")), "Stop waiting during the optional search");
+                    holdOptional.Set();
+                    await windowsSearch!.All!;
+                }
 
                 int before = problems.Count;
                 var found = new List<Entry>();
                 Check(await AddWindows(found, WindowsSearches.Start(filter => filter == "" ? [late] : throw new Exception("Optional offline"), true), default) &&
-                    found.SequenceEqual([late]) && problems.Count == before + 1 && logIssues.Contains(log[0]) && log[0].Contains("Optional offline"), "A failed optional search is an issue and keeps standard updates");
+                    found is [{ UpdateId: "d.1" }] && problems.Count == before + 1 && logIssues.Contains(log[0]) && log[0].Contains("Optional offline"), "A failed optional search is an issue and keeps standard updates");
                 Check(!await AddWindows(found, WindowsSearches.Start(_ => throw new Exception("Standard offline"), true), default) &&
                     found.Count == 1 && problems.Count == before + 2 && log[0].Contains("Standard offline"), "A failed standard search is an issue");
                 problems.Clear();

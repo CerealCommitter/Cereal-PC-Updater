@@ -20,7 +20,7 @@ public partial class MainWindow : Window
     bool GamesView => groups[group] == "Games";
     LegendaryConnection? legendary;
     CancellationTokenSource? skipWindows, skipScopes;
-    WindowsSearches? windowsSearch;
+    WindowsSearches? windowsSearch, outdatedSearch;
     Func<string, List<Entry>> searchWindows = WindowsUpdates.Search;
     TimeSpan windowsLimit = TimeSpan.FromSeconds(120);
     TimeSpan[] windowsRetries = [TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(30)];
@@ -50,7 +50,17 @@ public partial class MainWindow : Window
     WindowsSearches WindowsSearch(bool optional = true)
     {
         var running = windowsSearch?.Done == false ? windowsSearch : null;
-        if (running == null || optional && running.All == null)
+        if (running != null && running == outdatedSearch)
+        {
+            // It began before an installation. Search again once it ends.
+            async Task<List<Entry>> Next()
+            {
+                await running.Ended().ConfigureAwait(false);
+                return await Task.Run(() => searchWindows(""));
+            }
+            windowsSearch = WindowsSearches.Start(searchWindows, optional, Next());
+        }
+        else if (running == null || optional && running.All == null)
             windowsSearch = WindowsSearches.Start(searchWindows, optional, running?.Standard);
         return windowsSearch!;
     }
@@ -853,7 +863,10 @@ public partial class MainWindow : Window
         {
             // A search from before the installation can't confirm it.
             if (windowsSearch is { Done: false } earlier)
-                await ((Task?)earlier.All ?? earlier.Standard).WaitAsync(windowsLimit, token).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
+            {
+                outdatedSearch = earlier;
+                await earlier.Ended().WaitAsync(windowsLimit, token).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
+            }
             token.ThrowIfCancellationRequested();
             if (windowsSearch?.Done == false) throw new TimeoutException("The previous search is still running.");
             for (int attempt = 0; ; attempt++)
@@ -873,6 +886,11 @@ public partial class MainWindow : Window
                         else if (update.Optional && offers.OptionalProblem != "")
                             open[update] = "Windows Update could not confirm the result. Scan again.";
                         else open.Remove(update);
+                    }
+                    if (token.IsCancellationRequested)
+                    {
+                        Note("Windows verification • Stopped waiting.");
+                        return open;
                     }
                     if (offers.OptionalProblem != "") Note("Windows verification • " + offers.OptionalProblem);
                     // A search that outlasted its limit can't be repeated until it ends.

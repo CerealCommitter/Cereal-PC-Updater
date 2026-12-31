@@ -27,6 +27,9 @@ sealed record WindowsSearches(Task<List<Entry>> Standard, Task<WindowsOffers>? A
 {
     internal bool Done => All?.IsCompleted ?? Standard.IsCompleted;
 
+    internal async Task Ended() =>
+        await ((Task?)All ?? Standard).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+
     internal static WindowsSearches Start(Func<string, List<Entry>> search, bool optional, Task<List<Entry>>? standard = null)
     {
         var first = standard ?? Task.Run(() => search(""));
@@ -37,8 +40,15 @@ sealed record WindowsSearches(Task<List<Entry>> Standard, Task<WindowsOffers>? A
         return new(first, all);
     }
 
-    // Each search has its own time limit.
+    // Two scans can share a search. Each gets its own rows, so changes in one don't reach the other.
     internal async Task<WindowsOffers> Offers(TimeSpan limit, CancellationToken token)
+    {
+        var offers = await Wait(limit, token);
+        return offers with { Updates = offers.Updates.ConvertAll(x => x.Copy()) };
+    }
+
+    // Each search has its own time limit.
+    async Task<WindowsOffers> Wait(TimeSpan limit, CancellationToken token)
     {
         var standard = await Standard.WaitAsync(limit, token);
         if (All == null) return new(standard);
