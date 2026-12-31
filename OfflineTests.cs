@@ -105,6 +105,26 @@ public partial class MainWindow
             Scan(self + "\n" + Completed(later, count: 0), later).client.State == "Stale check" &&
             Scan(self + "\n" + self.Replace("forced", "disabled") + "\n" + Completed(later), later).client.State == "Stale check" &&
             Scan(Completed(later), later).client.State == "Check Epic", "EGLv2 session without a current decision");
+        // A full log is renamed and later deleted, taking the version decision with it. Epic's settings file still has the version.
+        var relay = Path.Combine(Directory.CreateDirectory(Path.Combine(cache.FullName, "launchdarkly")).FullName, "relay-flags.json");
+        (Entry client, Entry game) Target(string version, DateTime written, string signals, string mode = "forced")
+        {
+            File.WriteAllText(relay, $$"""{"version":2,"flags":{"self-update-mode":"{{mode}}","self-update-target-version":"{{version}}"} }""");
+            File.SetLastWriteTime(relay, written);
+            return Scan(signals, later);
+        }
+        var recent = later.AddMinutes(-10);
+        check(Target("0.139.0+hash", recent, Completed(later)).client is { State: "Checked", LauncherUpdate: false } rolled && rolled.LastCheck > later.AddHours(-1), "EGLv2 replaced log");
+        check(Target("0.140.0+next", recent, self + "\n" + Completed(later)).client is { State: "Pending", LauncherUpdate: true, PublisherVersion: "0.140.0+next" }, "EGLv2 target update");
+        check(Target("0.138.0+old", recent, "").client is { State: "Different build", LauncherUpdate: false }, "EGLv2 older target");
+        check(Target("0.139.0+hash", later.AddDays(-2), "").client.State == "Stale check" && Target("0.139.0+hash", later.AddHours(1), "").client.State == "Check Epic" &&
+            Target("0.139.0+hash", recent, "", "disabled").client.State == "Check Epic" && Target("", recent, "").client.State == "Check Epic", "EGLv2 unusable target");
+        File.WriteAllText(relay, "{");
+        check(Scan(self + "\n" + Completed(later), later).client.State == "Checked", "EGLv2 unreadable target");
+        File.Delete(relay);
+        File.WriteAllText(log + ".1", current);
+        check(Scan("", now).game.State == "Checked", "EGLv2 game check in the older log");
+        File.Delete(log + ".1");
         File.WriteAllText(Path.Combine(cache.FullName, "catalog-cache.json"),
             """{"items":{"sku":{"item":{"title":"Fixture game","categories":[{"path":"applications"},{"path":"Games/edition"}]}},"addon":{"item":{"title":"Plugin","categories":[{"path":"addons"}]}}}}""");
         File.WriteAllText(index, "{\"version\":1,\"entries\":3}\n" + entry + "\n" + entry.Replace("sku", "engine").Replace("product", "UE_5.8").Replace("shop", "ue") + "\n" +

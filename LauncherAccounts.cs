@@ -10,7 +10,8 @@ using System.Windows.Threading;
 
 namespace ComputerUpdater;
 
-internal enum SignIn { Unknown, Out, In }
+// Unsure and Fresh only describe a log: a sign-in that Epic is still settling, and regular token checks without the sign-in itself.
+internal enum SignIn { Unknown, Out, In, Unsure, Fresh }
 internal sealed record AccountStatus(SignIn State, string Text)
 {
     internal string Ink => State switch { SignIn.In => "#087467", SignIn.Out => "#A45209", _ => "#52637D" };
@@ -66,17 +67,17 @@ internal static class LauncherAccounts
     // While Epic runs, only its current session counts. Older logs, or a running classic launcher, say nothing about it.
     internal static SignIn EpicSession(string logs, DateTime? started)
     {
-        if (!Directory.Exists(logs)) return SignIn.Unknown;
-        // Each name holds the session's start time in UTC.
-        static DateTime Stamp(string path) => DateTime.TryParseExact(Path.GetFileNameWithoutExtension(path)["EpicGamesLauncher_".Length..], "yyyy-MM-dd_HH-mm-ss",
-            CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var time) ? time : DateTime.MinValue;
-        foreach (var path in Directory.EnumerateFiles(logs, "EpicGamesLauncher_*.log").OrderByDescending(Stamp).Take(5))
+        DateTime? fresh = null;
+        foreach (var (path, session, _) in GameStores.EpicLogs(logs).OrderByDescending(x => x.Session).ThenBy(x => x.Part).Take(5))
         {
-            if (started is { } start && Stamp(path) < start.AddSeconds(-10)) break;
+            if (started is { } start && session < start.AddSeconds(-10) || fresh != null && session != fresh) break;
             var state = EpicState(path);
-            if (state != SignIn.Unknown) return state;
+            if (state == SignIn.Unsure) return SignIn.Unknown;
+            if (state is SignIn.In or SignIn.Out) return state;
+            // The sign-in can be in an older part of the same session, or in one that Epic has deleted.
+            if (state == SignIn.Fresh) fresh ??= session;
         }
-        return SignIn.Unknown;
+        return fresh != null ? SignIn.In : SignIn.Unknown;
     }
 
     internal static AccountStatus Epic(bool running, SignIn state) => state switch
@@ -86,16 +87,18 @@ internal static class LauncherAccounts
         _ => new(SignIn.Unknown, running ? "Sign-in not reported. Check Epic." : "Epic is closed")
     };
 
-    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (DateTime Created, long Read, SignIn State)> epicLogs = new();
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string Start, long Read, SignIn State)> epicLogs = new();
 
     // Epic's log grows to many megabytes. After the first read, only look at complete lines that were added.
     internal static SignIn EpicState(string path)
     {
         using var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        var created = File.GetCreationTimeUtc(path);
+        // A full log is renamed and replaced, and Windows can give the new file the old creation time. Its first bytes tell them apart.
+        var head = new byte[256];
+        var start = Convert.ToHexString(head, 0, file.ReadAtLeast(head, head.Length, throwOnEndOfStream: false));
         var seen = epicLogs.GetValueOrDefault(path);
         long length = file.Length;
-        if (seen.Created != created || length < seen.Read) seen = (created, 0, SignIn.Unknown);
+        if (seen.Start != start || length < seen.Read) seen = (start, 0, SignIn.Unknown);
         file.Position = seen.Read;
         var added = new byte[length - seen.Read];
         int count = file.ReadAtLeast(added, added.Length, throwOnEndOfStream: false);
@@ -103,7 +106,7 @@ internal static class LauncherAccounts
         if (end == 0) return seen.State;
         using var reader = new StreamReader(new MemoryStream(added, 0, end));
         var state = EpicState(reader, seen.State);
-        epicLogs[path] = (created, seen.Read + end, state);
+        epicLogs[path] = (start, seen.Read + end, state);
         return state;
     }
 
@@ -124,11 +127,13 @@ internal static class LauncherAccounts
                     "Auth.Refresh.SessionEnded" or "Auth.Refresh.TimerSessionEnded" or "Auth.Refresh.TimerSignedOut" or
                     "Auth.Refresh.CredentialRejectedSignOut" or "Auth.Refresh.InvoluntarySignOutDetail" or
                     "EosClient.AuthListener.LoggedOutReceived" => SignIn.Out,
-                "Auth.Restore.Started" => SignIn.Unknown,
+                "Auth.Restore.Started" => SignIn.Unsure,
+                // After a full log is replaced, regular token checks are all that shows an ongoing sign-in.
+                "Auth.Refresh.StaleCheckFresh" or "Auth.Refresh.RearmedStillFresh" when state == SignIn.Unknown => SignIn.Fresh,
                 // These can recover, so stop claiming a sign-in until Epic reports one again.
                 "Auth.Restore.TransientFailure" or "Auth.Restore.KeyringLocked" or "Auth.Restore.TokenReadFailed" or "Auth.Restore.AccountRejected" or
                     "Auth.Refresh.TokenRevoked" or "Auth.Refresh.NoRefreshToken" or "Auth.Refresh.Exhausted" or "Auth.Unauthenticated"
-                    when state == SignIn.In => SignIn.Unknown,
+                    when state != SignIn.Out => SignIn.Unsure,
                 _ => state
             };
         }
@@ -214,9 +219,9 @@ public partial class MainWindow
             Epic(success, "EosClient.AuthListener.LoggedInReceived", "EosClient.AuthListener.Exited") == SignIn.In, "Epic signed in");
         Check(Epic("Auth.Restore.NoToken") == SignIn.Out && Epic(success, "User.AuthSignOut") == SignIn.Out &&
             Epic("Auth.Restore.Succeeded", "Auth.Refresh.SessionEnded") == SignIn.Out && Epic("Auth.Restore.CredentialRejected") == SignIn.Out, "Epic signed out");
-        Check(Epic() == SignIn.Unknown && Epic("Auth.Restore.Started", "Auth.Refresh.Scheduled") == SignIn.Unknown &&
+        Check(Epic() == SignIn.Unknown && Epic("Auth.Restore.Started", "Auth.Refresh.Scheduled") == SignIn.Unsure &&
             Epic("User.AuthSignInCompleted result=\"failure\"") == SignIn.Unknown &&
-            Epic("Auth.Restore.Succeeded", "Auth.Refresh.TokenRevoked") == SignIn.Unknown && Epic("User.AuthSignOut", "Auth.Unauthenticated") == SignIn.Out &&
+            Epic("Auth.Restore.Succeeded", "Auth.Refresh.TokenRevoked", "Auth.Refresh.StaleCheckFresh") == SignIn.Unsure && Epic("User.AuthSignOut", "Auth.Unauthenticated") == SignIn.Out &&
             Epic("Auth.Restore.Succeeded", "Auth.Refresh.TimerSignedOut") == SignIn.Out && Epic(success, "Auth.Refresh.TokenRevoked", success) == SignIn.In && Epic("Auth.Restore.SucceededLater") == SignIn.Unknown, "Epic unknown");
         Check(LauncherAccounts.Epic(false, SignIn.In).State == SignIn.Unknown && LauncherAccounts.Epic(true, SignIn.In).Text == "Signed in", "Epic closed");
         Check(LauncherAccounts.Steam(true, 5, true).State == SignIn.In && LauncherAccounts.Steam(true, 0, true).State == SignIn.Out &&
@@ -238,7 +243,12 @@ public partial class MainWindow
             File.AppendAllText(log, "x category=User.AuthSignOut a=1\n");
             Check(LauncherAccounts.EpicState(log) == SignIn.Out, "Epic log growth");
             File.WriteAllText(log, "x category=Auth.Restore.Started\n");
-            Check(LauncherAccounts.EpicState(log) == SignIn.Unknown, "Epic log replaced");
+            Check(LauncherAccounts.EpicState(log) == SignIn.Unsure, "Epic log replaced");
+            // Windows can give a new file the old name's creation time, so a longer replacement must be read from the start too.
+            var created = File.GetCreationTimeUtc(log);
+            File.WriteAllText(log, "y category=User.AuthSignOut a=1\n" + new string('-', 30000) + "\n");
+            File.SetCreationTimeUtc(log, created);
+            Check(LauncherAccounts.EpicState(log) == SignIn.Out, "Epic longer log replaced");
 
             // A running launcher only counts events from its own session.
             void Session(string time, string name) => File.WriteAllText(Path.Combine(folder.FullName, $"EpicGamesLauncher_2026-12-30_{time}.log"), $"x category={name}\n");
@@ -250,6 +260,20 @@ public partial class MainWindow
             Session("12-00-02", "Auth.Restore.Succeeded");
             Session("12-30-00", "Auth.Refresh.Scheduled");
             Check(LauncherAccounts.EpicSession(folder.FullName, start) == SignIn.In, "Epic current session");
+            // Epic renames a full log to .log.1, continues in a new .log and later deletes the part with the sign-in.
+            var part = Path.Combine(folder.FullName, "EpicGamesLauncher_2026-12-30_12-30-00.log");
+            void Parts(string older, string newer) { File.WriteAllText(part + ".1", $"x category={older} a=1\n"); File.WriteAllText(part, $"x category={newer} a=1\n"); }
+            SignIn Current() => LauncherAccounts.EpicSession(folder.FullName, start.AddMinutes(30));
+            Parts("Auth.Restore.Succeeded", "Auth.Other");
+            Check(Current() == SignIn.In, "Epic sign-in in the older part");
+            Parts("Auth.Refresh.Scheduled", "Auth.Refresh.StaleCheckFresh");
+            Check(Current() == SignIn.In, "Epic sign-in deleted with an old part");
+            Parts("User.AuthSignOut", "Auth.Other");
+            Check(Current() == SignIn.Out, "Epic sign-out in the older part");
+            Parts("Auth.Refresh.TokenRevoked", "Auth.Refresh.StaleCheckFresh");
+            Check(Current() == SignIn.Unknown, "Epic doubt in the older part");
+            Parts("Auth.Refresh.Scheduled", "Auth.Refresh.Scheduled");
+            Check(Current() == SignIn.Unknown, "Epic session without a sign-in");
 
             // The open window follows a sign-in made in the launcher.
             clients = [new() { Name = "Epic Games Launcher", Group = "Client" }, new() { Name = "Steam", Group = "Client" }];

@@ -240,7 +240,7 @@ public partial class MainWindow
                 status.Text = $"{finished} of {games.Count} installed   ·   {elapsed} elapsed" +
                     (complete && !needsAttention ? "   ·   Closing…" : needsAttention ? "   ·   Check Steam" : "");
                 bool wasActive = mayHide;
-                mayHide = rows.Values.Any(row => !row.Done && !row.Attention);
+                mayHide = rows.Values.Any(row => !row.Done && !row.Attention && row.Issue == "");
                 close.Content = mayHide ? "Run in background" : "Close";
                 steamStatus = $"{finished} of {games.Count} Steam updates installed";
                 if (!busy && changed) ShowSummary(steamOnly: true);

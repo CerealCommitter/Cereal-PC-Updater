@@ -120,10 +120,9 @@ internal static partial class GameStores
         client.State = "Check Epic";
         var games = rows.Where(x => x.EpicProductId != "" && x.State == "Check Epic")
             .ToDictionary(x => x.EpicProductId, StringComparer.OrdinalIgnoreCase);
-        var logs = Path.Combine(root, "logs");
-        if (!Directory.Exists(logs)) return;
-        foreach (var path in Directory.EnumerateFiles(logs, "EpicGamesLauncher_*.log")
-            .OrderByDescending(File.GetLastWriteTimeUtc).Take(5))
+        var target = EpicTarget(root, now);
+        if (target is { } wanted && client.Current != "") Decide(client, wanted.Version, "", wanted.At);
+        foreach (var (path, _, _) in EpicLogs(Path.Combine(root, "logs")).OrderByDescending(x => File.GetLastWriteTimeUtc(x.Path)).Take(5))
         {
             using var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using var reader = new StreamReader(file);
@@ -147,7 +146,7 @@ internal static partial class GameStores
                 if (category == "SelfUpdate.DecisionChanged") decision = Get("mode") == "disabled" ? null : fields;
                 else if (category == "UpdateCheck.Completed")
                 {
-                    if (decision == null || Get("result") != "completed" || Get("game_count") is "" or "0" || Get("failure_count") is not ("" or "0")) continue;
+                    if (target != null || decision == null || Get("result") != "completed" || Get("game_count") is "" or "0" || Get("failure_count") is not ("" or "0")) continue;
                     fields = decision;
                     category = Get("category");
                 }
@@ -158,23 +157,65 @@ internal static partial class GameStores
                 if (row.IsClient && Get("mode") == "disabled") continue;
                 if (!row.IsClient && !category.StartsWith("Download.UpdateCheck", StringComparison.Ordinal)) continue;
                 if (available.Length == 0) continue;
-                row.LastCheck = at;
-                row.LauncherUpdate = false;
-                row.PublisherVersion = "";
-                if (at < now.AddDays(-1)) { row.State = "Stale check"; continue; }
-                row.PublisherVersion = available;
-                if (available == row.Current)
-                    row.State = row.IsClient || category == "Download.UpdateCheckUpToDate" ? "Checked" : "Review";
-                else
-                {
-                    row.LauncherUpdate = row.IsClient ?
-                        Release(available.Split('+')[0]) > Release(row.Current.Split('+')[0]) :
-                        category is "Download.UpdateCheckAvailable" or "Download.UpdateCheckUpdateAvailable" or "Download.UpdateCheckUpdateRequired" or "Download.UpdateCheckFound";
-                    row.State = row.LauncherUpdate ? "Pending" : "Different build";
-                }
+                Decide(row, available, category, at);
             }
         }
         foreach (var row in rows.Where(x => x.LastCheck != null))
             row.Source += $"\nEpic launcher check • {row.LastCheck:g}. Open Epic online and refresh games to pick up newer results.";
+
+        void Decide(Entry row, string available, string category, DateTime at)
+        {
+            row.LastCheck = at;
+            row.LauncherUpdate = false;
+            row.PublisherVersion = "";
+            if (at < now.AddDays(-1)) { row.State = "Stale check"; return; }
+            row.PublisherVersion = available;
+            if (available == row.Current)
+                row.State = row.IsClient || category == "Download.UpdateCheckUpToDate" ? "Checked" : "Review";
+            else
+            {
+                row.LauncherUpdate = row.IsClient ?
+                    Release(available.Split('+')[0]) > Release(row.Current.Split('+')[0]) :
+                    category is "Download.UpdateCheckAvailable" or "Download.UpdateCheckUpdateAvailable" or "Download.UpdateCheckUpdateRequired" or "Download.UpdateCheckFound";
+                row.State = row.LauncherUpdate ? "Pending" : "Different build";
+            }
+        }
+    }
+
+    // Epic downloads its settings about every 15 minutes and rewrites this file each time, even when nothing changed.
+    // The version Epic wants to run is one of them, so the file's time is when Epic last confirmed it.
+    static (string Version, DateTime At)? EpicTarget(string root, DateTime now)
+    {
+        try
+        {
+            var path = Path.Combine(root, @"cache\prod\launchdarkly\relay-flags.json");
+            using var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var at = File.GetLastWriteTime(path);
+            using var doc = JsonDocument.Parse(file);
+            var flags = doc.RootElement.GetProperty("flags");
+            var version = FieldText(flags, "self-update-target-version");
+            if (FieldText(flags, "self-update-mode") is "" or "disabled" || Release(version.Split('+')[0]) == null || at > now.AddMinutes(5)) return null;
+            return (version, at);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or KeyNotFoundException or InvalidOperationException)
+        {
+            return null; // Fall back to the launcher's log.
+        }
+    }
+
+    // Each name holds the session's start time in UTC. When a log is full, Epic renames it to .log.1 and continues in a new .log.
+    internal static List<(string Path, DateTime Session, int Part)> EpicLogs(string folder)
+    {
+        var found = new List<(string, DateTime, int)>();
+        if (!Directory.Exists(folder)) return found;
+        foreach (var path in Directory.EnumerateFiles(folder, "EpicGamesLauncher_*"))
+        {
+            var name = Regex.Match(Path.GetFileName(path), @"^EpicGamesLauncher_(.+)\.log(?:\.(\d{1,3}))?$", RegexOptions.IgnoreCase);
+            if (!name.Success) continue;
+            DateTime.TryParseExact(name.Groups[1].Value, "yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var session);
+            found.Add((path, session, name.Groups[2].Success ? int.Parse(name.Groups[2].Value, CultureInfo.InvariantCulture) : 0));
+        }
+        return found;
     }
 }
