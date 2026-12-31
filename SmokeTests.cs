@@ -514,6 +514,7 @@ public partial class MainWindow
         Check(News("Paused") && !News("Paused") && News("Needs attention") && !News("Needs attention") &&
             !News("Checking Steam") && !News("Needs attention") && !News("Checking Steam", false) && !News("Needs attention") && News("Steam closed") &&
             !News("Downloading", false) && News("Needs attention"), "Steam problems are reported once");
+        Check(!progressRow.Active && !News("Checking Steam", false) && !progressRow.Active && !News("Downloading", false) && progressRow.Active, "A known Steam failure does not reopen the window");
         var driver = new Entry { Group = "Drivers", Name = "NVIDIA - Display - 32.0.16.2205", Current = "32.0.16.2101", Target = "32.0.16.2205", UpdateId = "fixture" };
         items.Add(driver);
         foreach (var number in new[] { "621.01", "622.05", "32.0.16.2101" })

@@ -103,7 +103,7 @@ public partial class MainWindow
         check(Scan(self + "\n" + Completed(later, "failed"), later).client.State == "Stale check" &&
             Scan(self + "\n" + Completed(later) + " failure_count=1", later).client.State == "Stale check" &&
             Scan(self + "\n" + Completed(later, count: 0), later).client.State == "Stale check" &&
-            Scan(self + "\n" + self.Replace("forced", "disabled") + "\n" + Completed(later), later).client.State == "Stale check" &&
+            Scan(self + "\n" + self.Replace("forced", "disabled") + "\n" + Completed(later), later).client.State == "Check Epic" &&
             Scan(Completed(later), later).client.State == "Check Epic", "EGLv2 session without a current decision");
         // A full log is renamed and later deleted, taking the version decision with it. Epic's settings file still has the version.
         var relay = Path.Combine(Directory.CreateDirectory(Path.Combine(cache.FullName, "launchdarkly")).FullName, "relay-flags.json");
@@ -119,6 +119,31 @@ public partial class MainWindow
         check(Target("0.138.0+old", recent, "").client is { State: "Different build", LauncherUpdate: false }, "EGLv2 older target");
         check(Target("0.139.0+hash", later.AddDays(-2), "").client.State == "Stale check" && Target("0.139.0+hash", later.AddHours(1), "").client.State == "Check Epic" &&
             Target("0.139.0+hash", recent, "", "disabled").client.State == "Check Epic" && Target("", recent, "").client.State == "Check Epic", "EGLv2 unusable target");
+        // The running session's own decision counts first, and neither source may hide an update found by the other.
+        string Decision(DateTime at, string available, string mode = "forced") => at.ToUniversalTime().ToString("O") +
+            $" INFO category=SelfUpdate.DecisionChanged available_version=\"{available}\" installed_version=\"0.139.0+hash\" mode=\"{mode}\"";
+        check(Target("0.139.0+hash", recent, Decision(recent.AddMinutes(5), "0.140.0+next")).client.State == "Pending" &&
+            Target("0.139.0+hash", recent, Decision(recent.AddMinutes(-60), "0.140.0+next")).client.State == "Pending" &&
+            Target("0.140.0+next", recent, Decision(recent.AddMinutes(-60), "0.139.0+hash")).client.State == "Pending" &&
+            Target("0.140.0+next", recent, Decision(recent.AddMinutes(5), "0.139.0+hash")).client.State == "Checked", "EGLv2 sources disagree");
+        check(Target("0.140.0+next", recent, Decision(recent.AddMinutes(-60), "0.140.0+next") + "\n" + Decision(recent, "", "disabled"), "disabled").client is { State: "Check Epic", LauncherUpdate: false } &&
+            Target("0.140.0+next", recent, Decision(recent.AddMinutes(-60), "", "disabled")).client.State == "Check Epic", "EGLv2 withdrawn update");
+        check(Target("0.139.0+hash", recent, Decision(recent.AddMinutes(5), "", "disabled") + " {\"ldReady\":false}").client.State == "Checked", "EGLv2 settings not loaded yet");
+        check(Target("0.139.0+hash", later.AddDays(-2), self + "\n" + Completed(later)).client.State == "Checked", "EGLv2 old target with a current log");
+        var older = Path.Combine(logs.FullName, "EpicGamesLauncher_2026-12-25_08-04-52.log");
+        File.Move(log, older);
+        File.WriteAllText(older, self);
+        log = Path.Combine(logs.FullName, "EpicGamesLauncher_2026-12-25_08-06-32.log");
+        File.WriteAllText(log + ".1", Completed(later.AddHours(-20)));
+        check(Target("0.139.0+hash", recent, Completed(later)).client is { State: "Checked", LastCheck: var seen } && seen > later.AddHours(-1), "EGLv2 long session after its log start was deleted");
+        File.Delete(relay);
+        check(Scan(Completed(later), later).client.State == "Stale check", "EGLv2 earlier session without settings");
+        File.WriteAllText(log + ".1", self);
+        check(Scan(Completed(later), later).client.State == "Checked", "EGLv2 decision in the older part");
+        using (File.Open(log + ".1", FileMode.Open, FileAccess.Read, FileShare.None))
+            check(Target("0.139.0+hash", recent, "").client.State == "Checked", "EGLv2 log being replaced");
+        File.Delete(log + ".1");
+        File.Delete(older);
         File.WriteAllText(relay, "{");
         check(Scan(self + "\n" + Completed(later), later).client.State == "Checked", "EGLv2 unreadable target");
         File.Delete(relay);

@@ -25,6 +25,8 @@ public partial class MainWindow
         };
         internal bool Attention { get; private set; }
         internal string Issue { get; private set; } = "";
+        // A known failure stays one while its manifest can't be read for a moment.
+        internal bool Active => !Done && !Attention && Issue == "";
         // A failure after a pause is news, even though the row already asked for attention.
         internal bool News(SteamProgressState state) => state.Issue ? state.Phase != Issue : state.Attention && !Attention;
         internal bool Done { get; private set; }
@@ -240,7 +242,7 @@ public partial class MainWindow
                 status.Text = $"{finished} of {games.Count} installed   ·   {elapsed} elapsed" +
                     (complete && !needsAttention ? "   ·   Closing…" : needsAttention ? "   ·   Check Steam" : "");
                 bool wasActive = mayHide;
-                mayHide = rows.Values.Any(row => !row.Done && !row.Attention && row.Issue == "");
+                mayHide = rows.Values.Any(row => row.Active);
                 close.Content = mayHide ? "Run in background" : "Close";
                 steamStatus = $"{finished} of {games.Count} Steam updates installed";
                 if (!busy && changed) ShowSummary(steamOnly: true);

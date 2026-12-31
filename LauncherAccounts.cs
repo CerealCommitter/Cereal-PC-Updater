@@ -2,6 +2,7 @@ using Microsoft.Win32;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Automation;
@@ -71,7 +72,9 @@ internal static class LauncherAccounts
         foreach (var (path, session, _) in GameStores.EpicLogs(logs).OrderByDescending(x => x.Session).ThenBy(x => x.Part).Take(5))
         {
             if (started is { } start && session < start.AddSeconds(-10) || fresh != null && session != fresh) break;
-            var state = EpicState(path);
+            SignIn state;
+            try { state = EpicState(path); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; } // Epic is replacing this part.
             if (state == SignIn.Unsure) return SignIn.Unknown;
             if (state is SignIn.In or SignIn.Out) return state;
             // The sign-in can be in an older part of the same session, or in one that Epic has deleted.
@@ -87,18 +90,28 @@ internal static class LauncherAccounts
         _ => new(SignIn.Unknown, running ? "Sign-in not reported. Check Epic." : "Epic is closed")
     };
 
-    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string Start, long Read, SignIn State)> epicLogs = new();
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<(uint, ulong), (long Read, SignIn State)> epicLogs = new();
+
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    struct FileDetails
+    {
+        internal uint Attributes;
+        internal long Created, Accessed, Written;
+        internal uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+    }
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle file, out FileDetails details);
 
     // Epic's log grows to many megabytes. After the first read, only look at complete lines that were added.
     internal static SignIn EpicState(string path)
     {
         using var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        // A full log is renamed and replaced, and Windows can give the new file the old creation time. Its first bytes tell them apart.
-        var head = new byte[256];
-        var start = Convert.ToHexString(head, 0, file.ReadAtLeast(head, head.Length, throwOnEndOfStream: false));
-        var seen = epicLogs.GetValueOrDefault(path);
+        // A full log is renamed and replaced. The file's own ID follows the rename, while its name, header and creation time can repeat.
+        if (!GetFileInformationByHandle(file.SafeFileHandle, out var details)) throw new IOException("Unreadable launcher log.");
+        var id = (details.Volume, (ulong)details.IndexHigh << 32 | details.IndexLow);
+        var seen = epicLogs.GetValueOrDefault(id);
         long length = file.Length;
-        if (seen.Start != start || length < seen.Read) seen = (start, 0, SignIn.Unknown);
+        if (length < seen.Read) seen = default;
         file.Position = seen.Read;
         var added = new byte[length - seen.Read];
         int count = file.ReadAtLeast(added, added.Length, throwOnEndOfStream: false);
@@ -106,7 +119,7 @@ internal static class LauncherAccounts
         if (end == 0) return seen.State;
         using var reader = new StreamReader(new MemoryStream(added, 0, end));
         var state = EpicState(reader, seen.State);
-        epicLogs[path] = (start, seen.Read + end, state);
+        epicLogs[id] = (seen.Read + end, state);
         return state;
     }
 
@@ -244,10 +257,15 @@ public partial class MainWindow
             Check(LauncherAccounts.EpicState(log) == SignIn.Out, "Epic log growth");
             File.WriteAllText(log, "x category=Auth.Restore.Started\n");
             Check(LauncherAccounts.EpicState(log) == SignIn.Unsure, "Epic log replaced");
-            // Windows can give a new file the old name's creation time, so a longer replacement must be read from the start too.
+            // A replacement can repeat the old header and creation time, and be longer by the next read.
+            string header = new string('=', 700) + "\n";
+            File.WriteAllText(log, header + "x category=Auth.Restore.Succeeded a=1\n");
+            Check(LauncherAccounts.EpicState(log) == SignIn.In, "Epic log header");
             var created = File.GetCreationTimeUtc(log);
-            File.WriteAllText(log, "y category=User.AuthSignOut a=1\n" + new string('-', 30000) + "\n");
+            File.Move(log, log + ".1");
+            File.WriteAllText(log, header + "x category=User.AuthSignOut a=1\n" + new string('-', 30000) + "\n");
             File.SetCreationTimeUtc(log, created);
+            Check(LauncherAccounts.EpicState(log + ".1") == SignIn.In, "Epic renamed log");
             Check(LauncherAccounts.EpicState(log) == SignIn.Out, "Epic longer log replaced");
 
             // A running launcher only counts events from its own session.
@@ -262,12 +280,17 @@ public partial class MainWindow
             Check(LauncherAccounts.EpicSession(folder.FullName, start) == SignIn.In, "Epic current session");
             // Epic renames a full log to .log.1, continues in a new .log and later deletes the part with the sign-in.
             var part = Path.Combine(folder.FullName, "EpicGamesLauncher_2026-12-30_12-30-00.log");
-            void Parts(string older, string newer) { File.WriteAllText(part + ".1", $"x category={older} a=1\n"); File.WriteAllText(part, $"x category={newer} a=1\n"); }
+            void Parts(string older, string newer) { File.Delete(part); File.Delete(part + ".1"); File.WriteAllText(part + ".1", $"x category={older} a=1\n"); File.WriteAllText(part, $"x category={newer} a=1\n"); }
             SignIn Current() => LauncherAccounts.EpicSession(folder.FullName, start.AddMinutes(30));
             Parts("Auth.Restore.Succeeded", "Auth.Other");
             Check(Current() == SignIn.In, "Epic sign-in in the older part");
             Parts("Auth.Refresh.Scheduled", "Auth.Refresh.StaleCheckFresh");
             Check(Current() == SignIn.In, "Epic sign-in deleted with an old part");
+            Parts("Auth.Refresh.Scheduled", "Auth.Refresh.RearmedStillFresh");
+            Check(Current() == SignIn.In, "Epic regular token check");
+            using (File.Open(part + ".1", FileMode.Open, FileAccess.Read, FileShare.None)) Check(Current() == SignIn.In, "Epic log being replaced");
+            Session("12-15-00", "User.AuthSignOut");
+            Check(LauncherAccounts.EpicSession(folder.FullName, null) == SignIn.In, "Epic earlier sign-out does not count");
             Parts("User.AuthSignOut", "Auth.Other");
             Check(Current() == SignIn.Out, "Epic sign-out in the older part");
             Parts("Auth.Refresh.TokenRevoked", "Auth.Refresh.StaleCheckFresh");

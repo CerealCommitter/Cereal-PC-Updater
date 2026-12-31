@@ -121,47 +121,81 @@ internal static partial class GameStores
         var games = rows.Where(x => x.EpicProductId != "" && x.State == "Check Epic")
             .ToDictionary(x => x.EpicProductId, StringComparer.OrdinalIgnoreCase);
         var target = EpicTarget(root, now);
-        if (target is { } wanted && client.Current != "") Decide(client, wanted.Version, "", wanted.At);
-        foreach (var (path, _, _) in EpicLogs(Path.Combine(root, "logs")).OrderByDescending(x => File.GetLastWriteTimeUtc(x.Path)).Take(5))
+        bool settled = client.Current == "";
+        foreach (var session in EpicLogs(Path.Combine(root, "logs")).GroupBy(x => x.Session).OrderByDescending(x => x.Key).Take(5))
         {
-            using var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            using var reader = new StreamReader(file);
-            Dictionary<string, string>? decision = null;
-            while (reader.ReadLine() is { } line)
+            // Epic logs its own version decision only at startup and when it changes. A null version means updates are switched off.
+            (string? Version, DateTime At)? decision = null;
+            var made = DateTime.MinValue; // Later checks confirm a decision without making it newer than Epic's settings.
+            foreach (var (path, _, _) in session.OrderByDescending(x => x.Part)) // Oldest part first.
             {
-                int start = line.IndexOf("category=", StringComparison.Ordinal);
-                if (start < 1 || !(line.AsSpan(start).StartsWith("category=SelfUpdate.DecisionChanged") ||
-                    line.AsSpan(start).StartsWith("category=Download.UpdateCheck") ||
-                    line.AsSpan(start).StartsWith("category=UpdateCheck.Completed"))) continue;
-                int end = line.IndexOf(' ');
-                if (end < 1 || !DateTimeOffset.TryParse(line.AsSpan(0, end), CultureInfo.InvariantCulture, DateTimeStyles.None, out var time)) continue;
-                var at = time.LocalDateTime;
-                var fields = new Dictionary<string, string>();
-                foreach (Match m in EpicSignal.Matches(line[start..]))
-                    fields[m.Groups[1].Value] = m.Groups[2].Success ? m.Groups[2].Value : m.Groups[3].Value;
-                string Get(string key) => fields.GetValueOrDefault(key, "");
-                var category = Get("category");
-                // Epic logs its own version decision only at startup and when it changes.
-                // A later online check in the same session means that decision still stands.
-                if (category == "SelfUpdate.DecisionChanged") decision = Get("mode") == "disabled" ? null : fields;
-                else if (category == "UpdateCheck.Completed")
+                try
                 {
-                    if (target != null || decision == null || Get("result") != "completed" || Get("game_count") is "" or "0" || Get("failure_count") is not ("" or "0")) continue;
-                    fields = decision;
-                    category = Get("category");
+                    using var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    using var reader = new StreamReader(file);
+                    while (reader.ReadLine() is { } line) Read(line, ref decision, ref made);
                 }
-                var row = category == "SelfUpdate.DecisionChanged" ? client : games.GetValueOrDefault(Get("app_id"));
-                var available = Get("available_version");
-                if (row == null || row.Current == "" || Get("installed_version") != row.Current ||
-                    row.LastCheck >= at || at > now.AddMinutes(5)) continue;
-                if (row.IsClient && Get("mode") == "disabled") continue;
-                if (!row.IsClient && !category.StartsWith("Download.UpdateCheck", StringComparison.Ordinal)) continue;
-                if (available.Length == 0) continue;
-                Decide(row, available, category, at);
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // Epic is replacing this part.
             }
+            if (settled) continue;
+            if (decision == null)
+            {
+                // The log of a long session loses its start. Older sessions count only when Epic's settings are missing too.
+                if (target == null) continue;
+                decision = target;
+            }
+            else if (decision is { Version: { } decided, At: var confirmed } && target is { Version: { } wanted, At: var polled } && polled > made)
+            {
+                // Epic logs a decision when its settings change, so both should agree. If not, never hide an update behind the other.
+                if (decided == wanted ? polled > confirmed : decided == client.Current && Newer(wanted, client.Current)) decision = target;
+            }
+            Settle(decision.Value);
         }
+        if (!settled && target != null) Settle(target.Value);
         foreach (var row in rows.Where(x => x.LastCheck != null))
             row.Source += $"\nEpic launcher check • {row.LastCheck:g}. Open Epic online and refresh games to pick up newer results.";
+
+        static bool Newer(string version, string installed) => Release(version.Split('+')[0]) > Release(installed.Split('+')[0]);
+
+        void Settle((string? Version, DateTime At) decision)
+        {
+            settled = true;
+            if (decision.Version != null) Decide(client, decision.Version, "", decision.At);
+        }
+
+        void Read(string line, ref (string? Version, DateTime At)? decision, ref DateTime made)
+        {
+            int start = line.IndexOf("category=", StringComparison.Ordinal);
+            if (start < 1 || !(line.AsSpan(start).StartsWith("category=SelfUpdate.DecisionChanged") ||
+                line.AsSpan(start).StartsWith("category=Download.UpdateCheck") ||
+                line.AsSpan(start).StartsWith("category=UpdateCheck.Completed"))) return;
+            int end = line.IndexOf(' ');
+            if (end < 1 || !DateTimeOffset.TryParse(line.AsSpan(0, end), CultureInfo.InvariantCulture, DateTimeStyles.None, out var time)) return;
+            var at = time.LocalDateTime;
+            if (at > now.AddMinutes(5)) return;
+            var fields = new Dictionary<string, string>();
+            foreach (Match m in EpicSignal.Matches(line[start..]))
+                fields[m.Groups[1].Value] = m.Groups[2].Success ? m.Groups[2].Value : m.Groups[3].Value;
+            string Get(string key) => fields.GetValueOrDefault(key, "");
+            var category = Get("category");
+            var available = Get("available_version");
+            if (category == "SelfUpdate.DecisionChanged")
+            {
+                // Before its settings load, Epic reports updates as off for a moment.
+                if (Get("installed_version") != client.Current || line.Contains("\"ldReady\":false", StringComparison.Ordinal)) return;
+                if (Get("mode") != "disabled" && available == "") return;
+                decision = (Get("mode") == "disabled" ? null : available, at);
+                made = at;
+            }
+            else if (category == "UpdateCheck.Completed")
+            {
+                // A later online check in the same session means the decision still stands.
+                if (decision is { Version: not null } && Get("result") == "completed" && Get("game_count") is not ("" or "0") && Get("failure_count") is "" or "0")
+                    decision = (decision.Value.Version, at);
+            }
+            else if (games.GetValueOrDefault(Get("app_id")) is { } row && row.Current != "" && Get("installed_version") == row.Current && !(row.LastCheck >= at) && available != "")
+                Decide(row, available, category, at);
+        }
 
         void Decide(Entry row, string available, string category, DateTime at)
         {
@@ -174,8 +208,7 @@ internal static partial class GameStores
                 row.State = row.IsClient || category == "Download.UpdateCheckUpToDate" ? "Checked" : "Review";
             else
             {
-                row.LauncherUpdate = row.IsClient ?
-                    Release(available.Split('+')[0]) > Release(row.Current.Split('+')[0]) :
+                row.LauncherUpdate = row.IsClient ? Newer(available, row.Current) :
                     category is "Download.UpdateCheckAvailable" or "Download.UpdateCheckUpdateAvailable" or "Download.UpdateCheckUpdateRequired" or "Download.UpdateCheckFound";
                 row.State = row.LauncherUpdate ? "Pending" : "Different build";
             }
@@ -184,18 +217,20 @@ internal static partial class GameStores
 
     // Epic downloads its settings about every 15 minutes and rewrites this file each time, even when nothing changed.
     // The version Epic wants to run is one of them, so the file's time is when Epic last confirmed it.
-    static (string Version, DateTime At)? EpicTarget(string root, DateTime now)
+    static (string? Version, DateTime At)? EpicTarget(string root, DateTime now)
     {
         try
         {
             var path = Path.Combine(root, @"cache\prod\launchdarkly\relay-flags.json");
             using var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            var at = File.GetLastWriteTime(path);
+            var at = File.GetLastWriteTime(file.SafeFileHandle);
             using var doc = JsonDocument.Parse(file);
             var flags = doc.RootElement.GetProperty("flags");
             var version = FieldText(flags, "self-update-target-version");
-            if (FieldText(flags, "self-update-mode") is "" or "disabled" || Release(version.Split('+')[0]) == null || at > now.AddMinutes(5)) return null;
-            return (version, at);
+            var mode = FieldText(flags, "self-update-mode");
+            if (mode == "" || at > now.AddMinutes(5)) return null;
+            if (mode == "disabled") return (null, at);
+            return Release(version.Split('+')[0]) == null ? null : (version, at);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or KeyNotFoundException or InvalidOperationException)
         {
