@@ -454,7 +454,7 @@ public partial class MainWindow : Window
         string shortcut = games > 0 ? "View game updates" : "View launcher updates";
         int windows = items.Count(IsWindowsUpdate);
         string breakdown = string.Join("   •   ", new[] { (Count: games, Kind: "game"), (Count: launchers, Kind: "launcher") }
-            .Where(x => x.Count > 0).Select(x => UpdateCount(x.Count, x.Kind)));
+            .Where(x => x.Count > 0).Select(x => $"{x.Count} {x.Kind}{(x.Count == 1 ? "" : "s")}"));
         int issues = GamesView ? GameProblemCount : ProblemCount;
         var when = GamesView ? gameTime : pcTime;
         Stamp.Text = (GamesView ? "Library refresh" : "Full scan") +
@@ -466,7 +466,7 @@ public partial class MainWindow : Window
             var scope = group == 0 ? "PC" : groups[group];
             string incomplete = issues > 0 ? "Check incomplete   •   " : "";
             // Windows updates are already counted as automatic or manual.
-            var detail = incomplete + $"{review} manual" + (group == 0 && windows > 0 ? $"   •   Includes {windows} from Windows" : "") +
+            var detail = incomplete + $"{review} manual" + (group == 0 && windows > 0 ? $"   •   incl. {windows} from Windows" : "") +
                 (group == 0 && breakdown != "" ? "   •   " + breakdown : "");
             if (n > 0)
                 Status($"{n} automatic update{(n == 1 ? "" : "s")}", detail,

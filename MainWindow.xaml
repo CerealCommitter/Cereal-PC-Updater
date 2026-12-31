@@ -110,7 +110,7 @@
       <Path Data="M51 47H65 M58 40V54 M246 49H256 M251 44V54 M266 119H280 M273 112V126" Stroke="#EEEAFF" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
       <Ellipse Canvas.Left="66" Canvas.Top="124" Width="7" Height="7" Fill="#8DE4FF"/><Ellipse Canvas.Left="220" Canvas.Top="23" Width="5" Height="5" Fill="#A6FAEF"/>
      </Canvas>
-     <StackPanel VerticalAlignment="Center" Margin="26,0,260,0" TextBlock.Foreground="White">
+     <StackPanel VerticalAlignment="Center" Margin="26,0,240,0" TextBlock.Foreground="White">
       <TextBlock x:Name="Summary" FontSize="25" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Text="Discovering this PC"/>
       <TextBlock x:Name="Description" Margin="0,5,0,17" Foreground="#E6E5FF" TextTrimming="CharacterEllipsis" Text="Looking for apps, devices and Windows patches."/>
       <StackPanel Orientation="Horizontal">
