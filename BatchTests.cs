@@ -484,6 +484,8 @@ public partial class MainWindow
                             (filter == "" ? standardGate : optionalGate).Wait(TimeSpan.FromSeconds(20));
                             return filter == "" ? [late] : [];
                         }, true);
+                        // Let the optional search queue behind the standard one first, as it does in a scan.
+                        await Task.Delay(150);
                         var offered = both.Offers(TimeSpan.FromSeconds(skip ? 10 : 1), stop.Token);
                         await Task.Delay(50);
                         standardGate.Set();
