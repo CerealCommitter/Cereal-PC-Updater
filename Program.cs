@@ -25,6 +25,8 @@ static class Program
                     .Concat(items.Where(x => x.PublisherVersion != "").Select(x => x.Name + " " + x.PublisherVersion)).Concat(issues));
                 var updates = WindowsUpdates.Combine(WindowsUpdates.Search(""), WindowsUpdates.Search);
                 File.AppendAllText("scan.local.txt", $"{updates.Updates.Count} Windows updates{(updates.OptionalProblem == "" ? "" : ", optional check failed: " + updates.OptionalProblem)}");
+                KbArticles.Describe(items.Concat(updates.Updates).ToList(), WindowsUpdates.History()).GetAwaiter().GetResult();
+                File.AppendAllLines("scan.local.txt", items.Concat(updates.Updates).Where(x => KbArticles.Number(x) != "").Select(x => $"\n{KbArticles.Number(x)}   {x.Name}   {x.Help}"));
                 return 0;
             }
             return new Application().Run(new MainWindow(args.Contains("--capture") || args.Contains("--test"), args.Contains("--test")));

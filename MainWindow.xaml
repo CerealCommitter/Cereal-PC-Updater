@@ -168,8 +168,14 @@
           <Button x:Name="LauncherButton" Click="OpenStore" Content="{Binding GameButton}" IsEnabled="{Binding IsEnabled,ElementName=Scan}" Visibility="Collapsed"
                   ToolTip="{Binding StoreActionName}" AutomationProperties.Name="{Binding StoreActionName}" HorizontalAlignment="Left"
                   Padding="7,4" Margin="6,0,0,0" FontSize="12" Foreground="#075F72" Background="#F0FAFB" BorderBrush="#B8E5E9"/>
+          <Button x:Name="ArticleButton" Click="OpenArticle" Content="View KB" Visibility="Collapsed"
+                  ToolTip="{Binding ArticleName}" AutomationProperties.Name="{Binding ArticleName}"
+                  Padding="7,4" Margin="6,0,0,0" FontSize="12" Foreground="#075F72" Background="#F0FAFB" BorderBrush="#B8E5E9"/>
          </StackPanel>
          <DataTemplate.Triggers>
+          <DataTrigger Binding="{Binding HasArticle}" Value="True">
+           <Setter TargetName="ArticleButton" Property="Visibility" Value="Visible"/>
+          </DataTrigger>
           <DataTrigger Binding="{Binding Automatic}" Value="True">
            <Setter TargetName="StateLabel" Property="Visibility" Value="Collapsed"/>
           </DataTrigger>

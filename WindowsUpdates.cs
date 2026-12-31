@@ -129,6 +129,34 @@ static class WindowsUpdates
         }
         return found;
     }
+    // True while Windows waits for a restart to finish earlier updates, even ones installed elsewhere.
+    internal static bool RestartPending()
+    {
+        try { return Create("Microsoft.Update.SystemInfo").RebootRequired; }
+        catch (Exception) { return false; }
+    }
+    // Titles of installed updates by KB number, from the local Windows Update history.
+    internal static Dictionary<string, string> History()
+    {
+        var titles = new Dictionary<string, string>();
+        try
+        {
+            dynamic searcher = Create("Microsoft.Update.Session").CreateUpdateSearcher();
+            int count = searcher.GetTotalHistoryCount();
+            if (count == 0) return titles;
+            dynamic history = searcher.QueryHistory(0, count);
+            for (int i = 0; i < history.Count; i++)
+            {
+                dynamic item = history.Item(i);
+                if ((int)item.ResultCode != 2) continue;
+                string title = item.Title ?? "";
+                var kb = System.Text.RegularExpressions.Regex.Match(title, @"\bKB\d{5,8}\b");
+                if (kb.Success) titles.TryAdd(kb.Value, title);
+            }
+        }
+        catch (Exception) { /* The history only adds names. */ }
+        return titles;
+    }
     public static void MatchDrivers(List<Entry> updates, List<Entry> local)
     {
         foreach (var row in updates.Where(x => x.Group == "Drivers" && x.Key != ""))

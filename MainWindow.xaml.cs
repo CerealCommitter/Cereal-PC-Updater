@@ -25,6 +25,18 @@ public partial class MainWindow : Window
     WindowsSearches? windowsSearch, outdatedSearch;
     Task lastOptional = Task.CompletedTask;
     int optionalRun;
+    bool windowsRestart;
+    // Windows updates installed since this app started that need a restart. A new scan keeps their status.
+    readonly List<Entry> awaitingRestart = [];
+    void KeepRestarts(List<Entry> rows)
+    {
+        static string Id(Entry x) => x.UpdateId.Split('.')[0];
+        foreach (var update in awaitingRestart)
+        {
+            rows.RemoveAll(x => x.UpdateId != "" && Id(x) == Id(update));
+            rows.Add(update);
+        }
+    }
     Func<string, List<Entry>> searchWindows = WindowsUpdates.Search;
     TimeSpan windowsLimit = TimeSpan.FromSeconds(120);
     TimeSpan[] windowsRetries = [TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(30)];
@@ -397,6 +409,10 @@ public partial class MainWindow : Window
         foreach (var warning in local.Where(x => x.Group == "Warning")) Issue(warning.Name, new Exception(warning.Current), InventoryPages(warning.Name));
         clients = local.Where(x => x.Group == "Client").ToList();
         local.RemoveAll(x => x.Group is "Client" or "Warning");
+        var restartCheck = Task.Run(WindowsUpdates.RestartPending);
+        var history = Task.Run(WindowsUpdates.History);
+        var patchNames = DescribePatches(local.ToList());
+        async Task DescribePatches(List<Entry> rows) => await KbArticles.Describe(rows, await history);
         var releases = LauncherVersions.Check(local, false);
         OS.Text = local.Find(x => x.Key == "OS")?.Name.Replace("Microsoft ", "") ?? "This PC";
         Status("Checking online sources", "Comparing app versions and looking for Windows and driver updates…", "Scanning…", true);
@@ -415,6 +431,10 @@ public partial class MainWindow : Window
         Note($"Direct publisher checks • {local.Count(x => x.PublisherVersion != "")} versions received");
         try { windowsChecked = await AddWindows(local, windows, skip.Token); }
         finally { skipWindows = null; Action.IsEnabled = false; Action.Content = "Scanning…"; }
+        windowsRestart = await restartCheck;
+        KeepRestarts(local);
+        await patchNames;
+        await DescribePatches(local.Where(x => x.UpdateId != "").ToList());
         ApplyLauncherReleases(await releases);
         if (catalogLoaded) Note($"WinGet • {local.Count(x => x.Ready && x.Package != "")} upgrades");
         AddGames(local, await games);
@@ -464,7 +484,8 @@ public partial class MainWindow : Window
         else
         {
             var scope = group == 0 ? "PC" : groups[group];
-            string incomplete = issues > 0 ? "Check incomplete   •   " : "";
+            bool restart = windowsRestart && (group is 0 or 3) || items.Any(x => InGroup(x) && x.State == Scanner.RestartRequired);
+            string incomplete = (restart && (n > 0 || group == 0 && hasStoreUpdates) ? "Restart required   •   " : "") + (issues > 0 ? "Check incomplete   •   " : "");
             var detail = incomplete + $"{review} manual" + (group == 0 && windows > 0 ? $"   •   {windows} from Windows" : "") +
                 (group == 0 && breakdown != "" ? "   •   " + breakdown : "");
             if (n > 0)
@@ -472,7 +493,7 @@ public partial class MainWindow : Window
                     group == 0 ? $"Update all on PC ({n})" : $"Update {scope} ({n})", false);
             else if (group == 0 && hasStoreUpdates)
                 Status("Updates available", detail, shortcut, false);
-            else Status(issues > 0 ? "Scan incomplete" : "No automatic updates found", detail,
+            else Status(restart ? "Restart Windows to finish updating" : issues > 0 ? "Scan incomplete" : "No automatic updates found", detail,
                 review > 0 ? "View manual items" : "Scan again", false);
             if (group == 0 && hasStoreUpdates && n > 0)
             {
@@ -716,7 +737,7 @@ public partial class MainWindow : Window
         void Review(Entry item, string reason)
         {
             Scanner.Unconfirmed(item, reason);
-            view.Problem(item, restart.Contains(item) ? "Restart required" : "Check version", reason);
+            view.Problem(item, "Check version", reason);
         }
         try
         {
@@ -808,7 +829,12 @@ public partial class MainWindow : Window
             if (succeeded.Count == 0) return;
             view.Verify(succeeded);
             Status("Checking installed versions", "Verifying updated apps and Windows offers…", "View progress", true);
-            foreach (var item in restart) Review(item, "Restart Windows to finish installing.");
+            foreach (var item in restart)
+            {
+                Scanner.AwaitRestart(item);
+                if (item.UpdateId != "") awaitingRestart.Add(item);
+                view.Problem(item, Scanner.RestartRequired, "Restart Windows to finish installing.");
+            }
             var pending = succeeded.Except(restart).ToList();
             if (initiated || lifetime.IsCancellationRequested)
             {
@@ -1044,6 +1070,7 @@ public partial class MainWindow : Window
             if (element is System.Windows.Controls.Primitives.ButtonBase) return;
         if (ItemsControl.ContainerFromElement(Table, e.OriginalSource as DependencyObject) is DataGridRow row && row.Item is Entry item) Show(item);
     }
+    void OpenArticle(object sender, RoutedEventArgs e) => Open(((Entry)((Button)sender).DataContext).Help);
     void Details(object sender, RoutedEventArgs e) => Show((Entry)((Button)sender).DataContext);
     void Show(Entry x)
     {
@@ -1052,7 +1079,7 @@ public partial class MainWindow : Window
         string windows = Nvidia.DriverNumber(x, x.Current) == null ? "" : $"\nWindows driver version     {x.Current}";
         string available = x.Ready && x.PublisherVersion == "" ? "Available" : x.ClientRelease?.Label ?? "Available";
         panel.Children.Add(PanelText($"{x.Name}\n{x.Group}   •   {x.Subtitle}\nStatus     {x.DisplayState}\n\nInstalled     {x.Installed}{windows}\n{available}     {x.Latest}{release}\n\n{x.Source}\n{x.Key}"));
-        if (x.Optional) panel.Children.Add(PanelText("Windows offers this as an optional update. Update all leaves it out. Install it if you need what it fixes."));
+        if (x.Optional && x.Ready) panel.Children.Add(PanelText("Windows offers this as an optional update. Update all leaves it out. Install it if you need what it fixes."));
         if (x.ClientRelease != null)
             panel.Children.Add(Btn(LauncherVersions.Xbox(x) ? "Open Microsoft Store" : "Open Ubisoft Connect", () => OpenPublisher(x)));
         if (x.StoreDetected)
@@ -1062,7 +1089,7 @@ public partial class MainWindow : Window
             panel.Children.Add(Btn(x.StoreButton, () => LaunchStore(x)));
         }
         if (x.LauncherInstaller) panel.Children.Add(PanelText("Launcher packages are excluded from automatic updates."));
-        if (x.Help != "") panel.Children.Add(Btn(x.Key == "BIOS" ? "View BIOS at ASRock" : "View release at NVIDIA", () => Open(x.Help)));
+        if (x.Help != "") panel.Children.Add(Btn(x.HasArticle ? x.ArticleName : x.Key == "BIOS" ? "View BIOS at ASRock" : "View release at NVIDIA", () => Open(x.Help)));
         if (x.Package.StartsWith("Google.Chrome")) panel.Children.Add(Btn("Open Chrome update instructions", () => Open("https://support.google.com/chrome/answer/95414")));
         if (x.Group is "Windows" or "Drivers" or "Hardware") panel.Children.Add(Btn("Open Windows Update", () => Open("ms-settings:windowsupdate")));
         bool canInstall = x.Ready && !busy;

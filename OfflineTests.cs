@@ -228,6 +228,25 @@ public partial class MainWindow
         const string biosPage = "<meta content=\"ASRock X1 Sample\">Latest BIOS: 1.20<br";
         check(Bios(biosPage) == "1.20 Review 1" && Bios("partial", biosPage) == "1.20 Review 2" && Bios("offline", biosPage) == "1.20 Review 2" &&
             Bios("partial", "partial").StartsWith("Could not verify"), "ASRock retry");
+        check(KbArticles.Readable("December 11, 2026 &#x2014; KB5143899 (OS Builds 26300.10253, 26200.10253 and 26100.10253) Out-of-band | Microsoft Support", "KB5143899") == "Windows out-of-band update • December 11, 2026" &&
+            KbArticles.Readable("December 8, 2026-KB5137299 Cumulative Update for .NET Framework 3.5 and 4.8.1 | Microsoft Support", "KB5137299") == "Cumulative Update for .NET Framework 3.5 and 4.8.1 • December 8, 2026" &&
+            KbArticles.Readable("KB5121794: Feature update to Windows 11, version 26H2 | Microsoft Support", "KB5121794") == "Feature update to Windows 11, version 26H2" &&
+            KbArticles.Readable("June 9, 2026—KB5000001 (OS Build 26100.1)", "KB5000001") == "Windows cumulative update • June 9, 2026" &&
+            KbArticles.Readable("Error - Office.com", "KB5143899") == "", "KB article names");
+        Entry Patch(string kb) => new() { Group = "Windows", Name = kb, Current = kb, Maker = "Security Update" };
+        Entry Kb(string title, string kb) => new() { Group = "Windows", Name = title, UpdateId = kb, Target = kb, State = "Update" };
+        List<Entry> patches = [Patch("KB5000001"), Patch("KB5000002"), Patch("KB5000003"), Patch("KB5000004"), Kb("2026-12 Update (KB5000001) (26300.1)", "KB5000001"),
+            Kb("2026-12 Cumulative Update for .NET Framework (KB5000001)", "KB5000001"), new() { Group = "Windows", Name = "Windows 11", Current = "10.0" }, new() { Group = "Applications", Name = "KB5000001", Current = "KB5000001" }];
+        Task.Run(() => KbArticles.Describe(patches, new() { ["KB5000002"] = "2026-11 Update for Windows 11 (KB5000002)" }, kb => kb switch
+        {
+            "KB5000001" => Task.FromResult<KbArticles.Article?>(new(true, "KB5000001: Feature update")),
+            "KB5000003" => Task.FromResult<KbArticles.Article?>(new(false, "")),
+            _ => Task.FromException<KbArticles.Article?>(new System.Net.Http.HttpRequestException("offline"))
+        })).GetAwaiter().GetResult();
+        check(patches.Select(x => x.Name).SequenceEqual(["Feature update", "2026-11 Update for Windows 11", "Security Update (KB5000003)", "Security Update (KB5000004)", "Feature update",
+            "2026-12 Cumulative Update for .NET Framework (KB5000001)", "Windows 11", "KB5000001"]), "Readable patch names");
+        check(patches.Select(x => x.HasArticle).SequenceEqual([true, true, false, true, true, true, false, false]) && patches[0].Help == "https://support.microsoft.com/help/5000001" &&
+            patches[4].Source.Contains("2026-12 Update (KB5000001)"), "KB links");
         string Device(string name, string key, string version, string group = "Drivers") => new Entry { Group = group, Name = name, Key = key, Current = version }.Installed;
         check(Device("NVIDIA T1000", @"PCI\VEN_10DE&DEV_1FB0", "32.0.16.2101") == "621.01" && Device("NVIDIA A100", "GPU", "32.0.16.2101", "Hardware") == "621.01" &&
             Device("NVIDIA USB Type-C Port Policy Controller", @"PCI\VEN_10DE&DEV_1AD9", "1.52.831.832") == "1.52.831.832" &&

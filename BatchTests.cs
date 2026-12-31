@@ -549,8 +549,28 @@ public partial class MainWindow
                 var beforeRestart = new TaskCompletionSource<List<Entry>>();
                 windowsSearch = new(beforeRestart.Task, null);
                 outdatedSearch = null;
-                await RunUpdates([new() { Group = "Windows", Name = "Restart patch", UpdateId = "r.1", Target = "KB4" }], (_, _) => Task.FromResult(true), () => Task.FromResult(catalog));
+                var restartPatch = new Entry { Group = "Windows", Name = "Restart patch", UpdateId = "r.1", Target = "KB5143899", Optional = true, State = "Optional", Source = "Windows Update", Help = KbArticles.Url("KB5143899") };
+                items = [restartPatch];
+                (group, tab) = (3, 0);
+                await RunUpdates([restartPatch], (_, _) => Task.FromResult(true), () => Task.FromResult(catalog));
                 lastResults!.Window.Close();
+                Check(restartPatch is { DisplayState: "Restart required", Ready: false, NeedsReview: true } && restartPatch.Source == "Windows Update\nInstalled. Restart Windows to finish, then scan again." &&
+                    Summary.Text == "Restart Windows to finish updating" && visible.SequenceEqual([restartPatch]), "The main page keeps the restart status");
+                captureView("restart.local.png", (FrameworkElement)Content);
+                items = [new() { Group = "Windows", UpdateId = "r.2", Target = "KB5143899" }, new() { Group = "Windows", UpdateId = "s.1", Name = "Other", Target = "KB1", State = "Update" }];
+                KeepRestarts(items);
+                ShowSummary();
+                Check(items.Count == 2 && items.Contains(restartPatch) && Summary.Text == "1 automatic update" && Description.Text.StartsWith("Restart required"), "A new scan keeps the restart status");
+                awaitingRestart.Clear();
+                items = [];
+                windowsRestart = true;
+                ShowSummary();
+                Check(Summary.Text == "Restart Windows to finish updating", "Report a restart Windows is waiting for");
+                group = 4;
+                ShowSummary();
+                Check(Summary.Text == "No automatic updates found", "A Windows restart doesn't affect Hardware");
+                windowsRestart = false;
+                group = 0;
                 next = WindowsSearch();
                 beforeRestart.SetResult([late]);
                 Check((await next.Offers(TimeSpan.FromSeconds(10), default)).Updates is [{ UpdateId: "new.1" }], "A scan after a restart notice ignores earlier results");
@@ -589,7 +609,7 @@ public partial class MainWindow
                 problems.Clear();
                 group = 0;
 
-                var choice = new Entry { Group = "Windows", Name = "Optional patch", UpdateId = "b.1", Target = "KB2", Optional = true, State = "Optional" };
+                var choice = new Entry { Group = "Windows", Name = "Optional patch", UpdateId = "b.1", Target = "KB5143899", Optional = true, State = "Optional" };
                 var standard = new Entry { Group = "Windows", Name = "Standard patch", UpdateId = "c.1", Target = "KB3", State = "Update" };
                 items = [choice, standard];
                 (group, tab) = (0, 0);
@@ -627,10 +647,15 @@ public partial class MainWindow
                 Tabs.Children[WindowsTab].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Check(visible.ToHashSet().SetEquals([choice, standard, driver, unconfirmed]) && TabLabels()[WindowsTab] == "Windows  4" && Description.Text == "2 manual   •   4 from Windows",
                     "Overview lists pending Windows updates");
+                choice.Help = KbArticles.Url("KB5143899");
+                Filter();
+                Table.UpdateLayout();
+                var article = Find<Button>((DataGridRow)Table.ItemContainerGenerator.ContainerFromItem(choice)).Single(x => x.Name == "ArticleButton");
+                Check(article.IsVisible && article.TranslatePoint(new Point(article.ActualWidth, 0), Table).X <= Table.ActualWidth - 47, "KB link fits beside Optional and Update");
                 captureView("windows-tab.local.png", (FrameworkElement)Content);
                 SelectAll.IsChecked = true;
                 SelectVisible(SelectAll, new RoutedEventArgs());
-                Check(!choice.Chosen && standard.Chosen && driver.Chosen && Selected.IsVisible && Equals(Selected.Content, "Update selected (2)"), "Select standard updates on the Windows tab");
+                Check(!choice.Chosen && standard.Chosen && driver.Chosen && !unconfirmed.Chosen && Selected.IsVisible && Equals(Selected.Content, "Update selected (2)"), "Select standard updates on the Windows tab");
                 SelectAll.IsChecked = false;
                 SelectVisible(SelectAll, new RoutedEventArgs());
                 items = [];
@@ -681,7 +706,7 @@ public partial class MainWindow
                 Check(tab == 2 && visible.SequenceEqual([choice]), "Manual shows the optional update");
                 tab = 0;
             }
-            finally { (searchWindows, windowsRetries, windowsLimit, windowsSearch, outdatedSearch, lastOptional) = (realSearch, realRetries, realLimit, null, null, Task.CompletedTask); }
+            finally { awaitingRestart.Clear(); windowsRestart = false; (searchWindows, windowsRetries, windowsLimit, windowsSearch, outdatedSearch, lastOptional) = (realSearch, realRetries, realLimit, null, null, Task.CompletedTask); }
             Note("Optional Windows updates and repeated verification tests passed");
             Note("Batch warning, totals, retry and restart tests passed");
         }

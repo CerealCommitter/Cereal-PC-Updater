@@ -79,7 +79,7 @@ public sealed class Entry : System.ComponentModel.INotifyPropertyChanged
     public string InstallDir { get; set; } = "";
     public bool StoreDetected { get; set; }
     public DateTime? LastCheck { get; set; }
-    public bool NeedsReview => Optional || DisplayState == "Check in app" || State is "Review" or "Check Epic" or "Different build" or "Needs repair"
+    public bool NeedsReview => Optional || State == Scanner.RestartRequired || DisplayState == "Check in app" || State is "Review" or "Check Epic" or "Different build" or "Needs repair"
         or "Check failed" or "Stale check" or "Incomplete" or "No match" or "Check Steam";
     public bool LauncherInstaller => Package.Equals("EpicGames.EpicGamesLauncher", StringComparison.OrdinalIgnoreCase)
         || Package.Equals("Valve.Steam", StringComparison.OrdinalIgnoreCase);
@@ -87,6 +87,8 @@ public sealed class Entry : System.ComponentModel.INotifyPropertyChanged
     public bool SteamProgress => Store == "Steam" && !IsClient && State == "Updating";
     public string GameButton => SteamProgress ? "Progress" : GameUpdates.Eligible(this) ? State == "Paused" ? "Resume" : "Update" : StoreButton;
     public string ComponentAction => GameUpdates.Eligible(this) || SteamProgress ? GameButton : "Details";
+    public bool HasArticle => Help != "" && KbArticles.Number(this) != "";
+    public string ArticleName => "View " + KbArticles.Number(this) + " at Microsoft";
     public string StoreActionName => GameButton + " for " + Name;
     public string DetailsName => "View details for " + Name;
     public bool CanOpenStore => ClientUpdate || StoreDetected && (LauncherUpdate || NeedsReview || IsClient);
@@ -291,6 +293,15 @@ static class Scanner
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         return tail;
+    }
+
+    internal const string RestartRequired = "Restart required";
+
+    internal static void AwaitRestart(Entry item)
+    {
+        Unconfirmed(item, "");
+        item.Source = item.Source[..item.Source.LastIndexOf('\n')] + "\nInstalled. Restart Windows to finish, then scan again.";
+        item.State = RestartRequired;
     }
 
     internal static void Unconfirmed(Entry item, string reason)
