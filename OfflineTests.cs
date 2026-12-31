@@ -128,6 +128,17 @@ public partial class MainWindow
             Target("0.140.0+next", recent, Decision(recent.AddMinutes(5), "0.139.0+hash")).client.State == "Checked", "EGLv2 sources disagree");
         check(Target("0.140.0+next", recent, Decision(recent.AddMinutes(-60), "0.140.0+next") + "\n" + Decision(recent, "", "disabled"), "disabled").client is { State: "Check Epic", LauncherUpdate: false } &&
             Target("0.140.0+next", recent, Decision(recent.AddMinutes(-60), "", "disabled")).client.State == "Check Epic", "EGLv2 withdrawn update");
+        check(Target("0.140.0+next", recent, Decision(recent.AddMinutes(-60), "0.140.0+next"), "disabled").client is { State: "Check Epic", LauncherUpdate: false } &&
+            Target("0.140.0+next", recent, Decision(recent.AddMinutes(5), "0.140.0+next"), "disabled").client.State == "Pending", "EGLv2 update withdrawn in settings");
+        check(Target("0.141.0+last", recent, Decision(recent.AddDays(-2), "0.140.0+next")).client is { State: "Pending", PublisherVersion: "0.141.0+last" } &&
+            Target("0.140.0+next", recent, Decision(recent.AddMinutes(-60), "0.141.0+last")).client.PublisherVersion == "0.141.0+last", "EGLv2 second update");
+        foreach (var pin in new[] { "category=SelfUpdate.StableTarget.Read emergency_override=true", "{\"devOverride\":true} category=SelfUpdate.FlagsForwarded" })
+        {
+            string pinned = recent.AddMinutes(-61).ToUniversalTime().ToString("O") + " INFO " + pin + "\n" + Decision(recent.AddMinutes(-60), "0.139.0+hash");
+            check(Target("0.140.0+next", recent, pinned).client.State == "Checked" && Target("0.140.0+next", recent, pinned, "disabled").client.State == "Checked" &&
+                Target("0.140.0+next", recent, pinned.Replace("=true", "=false").Replace(":true", ":false")).client.State == "Pending", "EGLv2 override");
+        }
+        check(Target("0.139.0+hash", recent, current.Replace("Download.UpdateCheckUpToDate", "UpdateCheck.CompletedGame")).game.State == "Check Epic", "EGLv2 unrelated event");
         check(Target("0.139.0+hash", recent, Decision(recent.AddMinutes(5), "", "disabled") + " {\"ldReady\":false}").client.State == "Checked", "EGLv2 settings not loaded yet");
         check(Target("0.139.0+hash", later.AddDays(-2), self + "\n" + Completed(later)).client.State == "Checked", "EGLv2 old target with a current log");
         var older = Path.Combine(logs.FullName, "EpicGamesLauncher_2026-12-25_08-04-52.log");

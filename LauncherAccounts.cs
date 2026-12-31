@@ -66,15 +66,17 @@ internal static class LauncherAccounts
     }
 
     // While Epic runs, only its current session counts. Older logs, or a running classic launcher, say nothing about it.
-    internal static SignIn EpicSession(string logs, DateTime? started)
+    internal static SignIn EpicSession(string logs, DateTime? started, Func<string, SignIn>? read = null)
     {
         DateTime? fresh = null;
         foreach (var (path, session, _) in GameStores.EpicLogs(logs).OrderByDescending(x => x.Session).ThenBy(x => x.Part).Take(5))
         {
             if (started is { } start && session < start.AddSeconds(-10) || fresh != null && session != fresh) break;
             SignIn state;
-            try { state = EpicState(path); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; } // Epic is replacing this part.
+            try { state = (read ?? EpicState)(path); }
+            catch (FileNotFoundException) { continue; } // Epic just renamed or deleted this part.
+            // An older part can't speak for one that is locked. The window reads again in a few seconds.
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return SignIn.Unknown; }
             if (state == SignIn.Unsure) return SignIn.Unknown;
             if (state is SignIn.In or SignIn.Out) return state;
             // The sign-in can be in an older part of the same session, or in one that Epic has deleted.
@@ -288,7 +290,12 @@ public partial class MainWindow
             Check(Current() == SignIn.In, "Epic sign-in deleted with an old part");
             Parts("Auth.Refresh.Scheduled", "Auth.Refresh.RearmedStillFresh");
             Check(Current() == SignIn.In, "Epic regular token check");
-            using (File.Open(part + ".1", FileMode.Open, FileAccess.Read, FileShare.None)) Check(Current() == SignIn.In, "Epic log being replaced");
+            using (File.Open(part + ".1", FileMode.Open, FileAccess.Read, FileShare.None)) Check(Current() == SignIn.Unknown, "Epic older part locked");
+            Parts("Auth.Restore.Succeeded", "User.AuthSignOut");
+            Check(Current() == SignIn.Out, "Epic sign-out in the current part");
+            using (File.Open(part, FileMode.Open, FileAccess.Read, FileShare.None)) Check(Current() == SignIn.Unknown, "Epic current part locked");
+            Check(LauncherAccounts.EpicSession(folder.FullName, start.AddMinutes(30), x => x == part ? throw new FileNotFoundException() : LauncherAccounts.EpicState(x)) == SignIn.In, "Epic part renamed");
+            Parts("Auth.Refresh.Scheduled", "Auth.Refresh.RearmedStillFresh");
             Session("12-15-00", "User.AuthSignOut");
             Check(LauncherAccounts.EpicSession(folder.FullName, null) == SignIn.In, "Epic earlier sign-out does not count");
             Parts("User.AuthSignOut", "Auth.Other");

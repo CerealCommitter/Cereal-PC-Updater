@@ -127,13 +127,14 @@ internal static partial class GameStores
             // Epic logs its own version decision only at startup and when it changes. A null version means updates are switched off.
             (string? Version, DateTime At)? decision = null;
             var made = DateTime.MinValue; // Later checks confirm a decision without making it newer than Epic's settings.
+            (bool Emergency, bool Developer) pinned = default; // An override in Epic outranks its settings.
             foreach (var (path, _, _) in session.OrderByDescending(x => x.Part)) // Oldest part first.
             {
                 try
                 {
                     using var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                     using var reader = new StreamReader(file);
-                    while (reader.ReadLine() is { } line) Read(line, ref decision, ref made);
+                    while (reader.ReadLine() is { } line) Read(line, ref decision, ref made, ref pinned);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // Epic is replacing this part.
             }
@@ -144,10 +145,11 @@ internal static partial class GameStores
                 if (target == null) continue;
                 decision = target;
             }
-            else if (decision is { Version: { } decided, At: var confirmed } && target is { Version: { } wanted, At: var polled } && polled > made)
+            else if (decision is { Version: { } decided, At: var confirmed } && target is { At: var polled } wanted && polled > made)
             {
-                // Epic logs a decision when its settings change, so both should agree. If not, never hide an update behind the other.
-                if (decided == wanted ? polled > confirmed : decided == client.Current && Newer(wanted, client.Current)) decision = target;
+                // Epic logs a decision when its settings change, so both should agree. If not, newer settings can switch updates off
+                // or name a newer version, but they never hide an update that the log reported.
+                if (decided == wanted.Version ? polled > confirmed : !pinned.Emergency && !pinned.Developer && (wanted.Version == null || Newer(wanted.Version, decided))) decision = target;
             }
             Settle(decision.Value);
         }
@@ -163,10 +165,10 @@ internal static partial class GameStores
             if (decision.Version != null) Decide(client, decision.Version, "", decision.At);
         }
 
-        void Read(string line, ref (string? Version, DateTime At)? decision, ref DateTime made)
+        void Read(string line, ref (string? Version, DateTime At)? decision, ref DateTime made, ref (bool Emergency, bool Developer) pinned)
         {
             int start = line.IndexOf("category=", StringComparison.Ordinal);
-            if (start < 1 || !(line.AsSpan(start).StartsWith("category=SelfUpdate.DecisionChanged") ||
+            if (start < 1 || !(line.AsSpan(start).StartsWith("category=SelfUpdate.") ||
                 line.AsSpan(start).StartsWith("category=Download.UpdateCheck") ||
                 line.AsSpan(start).StartsWith("category=UpdateCheck.Completed"))) return;
             int end = line.IndexOf(' ');
@@ -179,7 +181,9 @@ internal static partial class GameStores
             string Get(string key) => fields.GetValueOrDefault(key, "");
             var category = Get("category");
             var available = Get("available_version");
-            if (category == "SelfUpdate.DecisionChanged")
+            if (category == "SelfUpdate.StableTarget.Read") pinned.Emergency = line.Contains("emergency_override=true", StringComparison.Ordinal);
+            else if (category == "SelfUpdate.FlagsForwarded") pinned.Developer = line.Contains("\"devOverride\":true", StringComparison.Ordinal);
+            else if (category == "SelfUpdate.DecisionChanged")
             {
                 // Before its settings load, Epic reports updates as off for a moment.
                 if (Get("installed_version") != client.Current || line.Contains("\"ldReady\":false", StringComparison.Ordinal)) return;
@@ -193,7 +197,7 @@ internal static partial class GameStores
                 if (decision is { Version: not null } && Get("result") == "completed" && Get("game_count") is not ("" or "0") && Get("failure_count") is "" or "0")
                     decision = (decision.Value.Version, at);
             }
-            else if (games.GetValueOrDefault(Get("app_id")) is { } row && row.Current != "" && Get("installed_version") == row.Current && !(row.LastCheck >= at) && available != "")
+            else if (category.StartsWith("Download.UpdateCheck", StringComparison.Ordinal) && games.GetValueOrDefault(Get("app_id")) is { } row && row.Current != "" && Get("installed_version") == row.Current && !(row.LastCheck >= at) && available != "")
                 Decide(row, available, category, at);
         }
 
