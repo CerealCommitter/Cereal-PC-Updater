@@ -116,6 +116,31 @@ public partial class MainWindow
         await Exercise(false, false);
         await Exercise(false, false, retryClose: true);
         await Exercise(false, true);
+        var batchView = new InstallProgressView(this, [sample, sample.Copy()]);
+        int checks = 0;
+        var prompt = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
+        prompt.Tick += (_, _) =>
+        {
+            var dialog = batchView.Window.OwnedWindows.Cast<Window>().FirstOrDefault(x => x.IsVisible);
+            if (dialog == null) return;
+            var buttons = Buttons(dialog).ToArray();
+            var next = buttons.FirstOrDefault(x => Equals(x.Content, checks == 1 ? "Check again" : "Skip and continue"));
+            if (next == null || buttons.Any(x => Equals(x.Content, "Close and update"))) dialog.DialogResult = false;
+            else next.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        };
+        prompt.Start();
+        try
+        {
+            var decision = await PrepareApplication(sample, batchView, CancellationToken.None,
+                helpers: () => { Interlocked.Increment(ref checks); return new("Helper", 1, "In use"); }).WaitAsync(TimeSpan.FromSeconds(5));
+            Check(decision == AppDecision.Skip && checks == 2 && !batchView.ReopenReminder, "Check helper then skip without requesting closure");
+        }
+        finally
+        {
+            prompt.Stop();
+            batchView.Finish(false);
+            batchView.Window.Close();
+        }
         Note("Installer log boundaries, close requests, fallback and cancellation tests passed");
     }
 }

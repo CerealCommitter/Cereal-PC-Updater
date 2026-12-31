@@ -9,12 +9,16 @@ internal static partial class RunningApplications
 {
     internal sealed record ProcessInfo(int Id, int Parent, long Started, string Path);
 
-    static IEnumerable<ProcessInfo> SessionProcesses()
+    static IEnumerable<ProcessInfo> SessionProcesses(int ignoreRoot)
     {
         var buffer = new StringBuilder(32768);
-        foreach (var (id, parent, _) in InstallerWindows.Processes())
+        var snapshot = InstallerWindows.Processes().ToList();
+        // Keep the complete parent map here. An elevated setup may be unreadable
+        // even when some of its descendants run in the interactive account.
+        var excluded = InstallerWindows.Tree(ignoreRoot, snapshot.Select(p => (p.Id, p.Parent)));
+        foreach (var (id, parent, _) in snapshot)
         {
-            if (id == Environment.ProcessId || !InstallerWindows.ProcessIdToSessionId((uint)id, out var session) ||
+            if (id == Environment.ProcessId || excluded.Contains(id) || !InstallerWindows.ProcessIdToSessionId((uint)id, out var session) ||
                 session != sessionId) continue;
             using var handle = OpenProcess(0x1000, false, id);
             int size = buffer.Capacity;
@@ -26,14 +30,15 @@ internal static partial class RunningApplications
 
     // WinGet-only entries sometimes have no installation directory. Use known
     // product paths, never a basename match against all processes on the PC.
-    static IEnumerable<string> Roots(Entry item)
+    static IEnumerable<string> Roots(Entry item, string? image)
     {
         var root = LocalPath(item.InstallDir);
         if (root != "") { yield return root; yield break; }
+        if (image != null && Path.GetDirectoryName(image) is { } iconDir) yield return iconDir;
         var relative = item.Package.ToLowerInvariant() switch
         {
             "git.git" => "Git",
-            "google.chrome" => @"Google\Chrome\Application",
+            "google.chrome" or "google.chrome.exe" => @"Google\Chrome\Application",
             "microsoft.edge" => @"Microsoft\Edge\Application",
             "mozilla.firefox" => "Mozilla Firefox",
             "microsoft.visualstudiocode" => "Microsoft VS Code",
@@ -56,7 +61,10 @@ internal static partial class RunningApplications
 
     static bool SpecificDirectory(string path)
     {
-        if (Path.GetDirectoryName(path) is not { Length: > 3 }) return false;
+        if (!Path.IsPathFullyQualified(path) || Path.GetDirectoryName(path) == null) return false;
+        var windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        if (path.Equals(windows, StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith(windows + "\\", StringComparison.OrdinalIgnoreCase)) return false;
         foreach (var folder in new[] { Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86,
             Environment.SpecialFolder.UserProfile, Environment.SpecialFolder.CommonApplicationData,
             Environment.SpecialFolder.ApplicationData, Environment.SpecialFolder.LocalApplicationData })
@@ -65,17 +73,21 @@ internal static partial class RunningApplications
             if (shared.Equals(path, StringComparison.OrdinalIgnoreCase) ||
                 shared.StartsWith(path + "\\", StringComparison.OrdinalIgnoreCase)) return false;
         }
-        return !Path.GetFileName(path).Equals("Programs", StringComparison.OrdinalIgnoreCase);
+        return Path.GetFileName(path).ToLowerInvariant() is not ("programs" or "program files" or "program files (x86)"
+            or "users" or "apps" or "tools" or "bin" or "desktop" or "downloads" or "temp");
     }
 
-    internal static AppConflict? Conflict(Entry item, bool helpersOnly = false, IEnumerable<ProcessInfo>? snapshot = null)
+    internal static AppConflict? Conflict(Entry item, bool helpersOnly = false, IEnumerable<ProcessInfo>? snapshot = null,
+        int ignoreRoot = 0)
     {
         if (item.Group != "Applications" || !item.Ready || item.Package == "" || item.UpdateId != "") return null;
         var image = Image(item);
-        var roots = Roots(item).Select(Path.TrimEndingDirectorySeparator).Where(SpecificDirectory)
+        var roots = Roots(item, image).Select(Path.TrimEndingDirectorySeparator).Where(SpecificDirectory)
             .Select(x => x + "\\").ToArray();
         if (roots.Length == 0 && (image == null || helpersOnly)) return null;
-        var processes = (snapshot ?? SessionProcesses()).ToDictionary(p => p.Id);
+        var processes = (snapshot ?? SessionProcesses(ignoreRoot)).ToDictionary(p => p.Id);
+        if (snapshot != null && ignoreRoot > 0)
+            foreach (var id in InstallerWindows.Tree(ignoreRoot, processes.Values.Select(p => (p.Id, p.Parent)))) processes.Remove(id);
         bool Direct(ProcessInfo p) => p.Path.Equals(image, StringComparison.OrdinalIgnoreCase);
         bool InProduct(ProcessInfo p) => Direct(p) || roots.Any(r => p.Path.StartsWith(r, StringComparison.OrdinalIgnoreCase));
         var matches = processes.Values.Where(p => InProduct(p) && (!helpersOnly || !Direct(p))).ToList();
@@ -87,11 +99,15 @@ internal static partial class RunningApplications
             for (var depth = 0; depth < 16 && processes.TryGetValue(p.Parent, out var parent) &&
                 parent.Started <= p.Started; depth++)
             {
-                if (InProduct(parent)) { p = parent; continue; }
                 var name = Path.GetFileName(parent.Path);
+                if (InProduct(parent) || name.ToLowerInvariant() is "cmd.exe" or "conhost.exe" or "openconsole.exe")
+                {
+                    p = parent;
+                    continue;
+                }
                 return name.ToLowerInvariant() switch
                 {
-                    "explorer.exe" or "services.exe" or "svchost.exe" or "cmd.exe" => null,
+                    "explorer.exe" or "services.exe" or "svchost.exe" => null,
                     "claude.exe" => "Claude Code (claude.exe)",
                     "code.exe" => "Visual Studio Code (Code.exe)",
                     _ => name

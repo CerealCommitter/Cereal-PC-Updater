@@ -49,7 +49,9 @@ The **PC updates** window follows each item through installation and version che
 - **Stop after this** skips the rest of the queue without interrupting the active installer.
 - **Stop waiting** lets you leave a stalled update and skips the remaining queue. The active installer may continue. Check its status before trying again.
 
-After 20 seconds without a progress change, the updater reports how long it has been waiting. **Possible stall** means 90 seconds have passed without a progress change or significant activity detected from installer processes. It checks reported progress, child processes, CPU time and I/O. Windows services and some elevated processes can be hard to observe, so this is a warning. Check the installer for prompts and save your work. If setup offers **Cancel**, you can cancel there and let the updater continue once setup exits. The updater never starts a second installation over one it is still tracking.
+After 20 seconds without a progress change, the updater reports how long it has been waiting or shows recent installer activity. For WinGet apps, **Possible stall** means 90 seconds have passed without a progress change or significant activity detected from installer processes. It checks reported progress, child processes, CPU time and I/O. The administrator helper reports activity for elevated batches. Windows Update and drivers can hold the same percentage while a Windows service works, so they show a waiting message without a stall alarm.
+
+Check the installer for prompts and save your work. If setup offers **Cancel**, you can cancel there and let the updater continue once setup exits. The updater never starts a second installation over one it is still tracking.
 
 After the queue finishes, the updater checks installed versions and Windows offers together. The results window returns even if you ran updates in the background. Review each item, then choose **Close** or press Esc to dismiss the results. Starting another confirmed PC update replaces the previous results window. The previous summary remains in **Activity**. A fully verified batch also leaves a timestamp above the banner.
 

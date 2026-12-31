@@ -128,7 +128,7 @@ public partial class MainWindow
             owner.stopAfterCurrent = true;
             Stop.IsEnabled = false;
             Stop.Content = "Stopping…";
-            SetStatus($"Update {Position}   ·   Queue stopping");
+            SetStatus($"{(retrying ? "Recheck" : "Update")} {Position}   ·   Queue stopping");
         }
 
         void RetryUpdates()

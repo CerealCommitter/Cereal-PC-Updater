@@ -60,7 +60,7 @@ internal static class Program
                 InstallDir = System.IO.Path.GetDirectoryName(executable)!
             };
             object? Conflict() => detector.GetMethod("Conflict", BindingFlags.Static | BindingFlags.NonPublic)!
-                .Invoke(null, [fixture, true, null]);
+                .Invoke(null, [fixture, true, null, 0]);
             if (Conflict()?.ToString()?.Contains("RunningApps.exe") != true)
                 throw new Exception("Live helper under the installation directory was not detected.");
             Test(2, false);

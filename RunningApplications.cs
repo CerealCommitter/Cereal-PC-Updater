@@ -201,14 +201,18 @@ public partial class MainWindow
 
     async Task<AppDecision> PrepareApplication(Entry item, InstallProgressView view, CancellationToken token,
         Func<string, List<RunningApplications.Instance>>? detect = null,
-        Func<Entry, List<RunningApplications.Instance>, CancellationToken, Task<bool>>? close = null)
+        Func<Entry, List<RunningApplications.Instance>, CancellationToken, Task<bool>>? close = null,
+        Func<AppConflict?>? helpers = null)
     {
+        view.Checking(item, "Checking running apps");
         var image = RunningApplications.Image(item);
+        bool wasRunning = false;
         // A helper process, shell or parent application is evidence only. Never
         // turn that match into a target for a close request.
-        if (detect == null)
+        if (detect == null || helpers != null)
         {
-            while (await Task.Run(() => RunningApplications.Conflict(item, helpersOnly: true), token) is { } conflict)
+            helpers ??= () => RunningApplications.Conflict(item, helpersOnly: true);
+            while (await Task.Run(helpers, token) is { } conflict)
             {
                 await view.Decision;
                 token.ThrowIfCancellationRequested();
@@ -223,16 +227,20 @@ public partial class MainWindow
                     Note($"Trying update with app open • {item.Name}");
                     return AppDecision.Proceed;
                 }
-                view.ReopenReminder = true;
+                wasRunning = true;
+                view.Checking(item, "Checking running apps");
             }
         }
-        if (image == null) return AppDecision.Proceed;
+        if (image == null)
+        {
+            view.ReopenReminder |= wasRunning;
+            return AppDecision.Proceed;
+        }
         detect ??= RunningApplications.Find;
         close ??= RunningApplications.RequestClose;
-        view.Checking(item, "Checking running apps");
         Task<List<RunningApplications.Instance>> Matches() => Task.Run(() => detect(image), token);
         var matches = await Matches();
-        bool wasRunning = matches.Count > 0;
+        wasRunning |= matches.Count > 0;
         var fallback = "";
         while (matches.Count > 0)
         {

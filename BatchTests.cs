@@ -112,12 +112,19 @@ public partial class MainWindow
         }));
         Check(ConfirmUpdates(pruning, out var defer) && defer && pruned && pruning.SequenceEqual(new[] { fail, third, player }),
             "Only selected and eligible jobs may be approved");
+        _ = Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+        {
+            var dialog = OwnedWindows.Cast<Window>().Single(x => x.Title == "Confirm updates");
+            Find<CheckBox>(dialog).Single(x => x.Content is string s && s.StartsWith("Skip and continue")).IsChecked = false;
+            dialog.DialogResult = true;
+        }));
+        Check(ConfirmUpdates([editor, third], out var ask) && !ask, "Ask about conflicts when automatic deferral is off");
         Note("Batch exclusions, live counts and selection tests passed");
 
         // The probe starts the packaged executable with no elevation and cannot launch installers.
         using var session = new BatchSession(batch, probe: true);
         var progress = new InstallProgress();
-        Check(!await session.Install(editor, progress) && progress.Latest.Fraction == .5, "Helper progress");
+        Check(!await session.Install(editor, progress) && progress.Latest.Fraction == .5 && progress.Activity.Active, "Helper progress and activity");
         int pid = session.WorkerId;
         Check(pid > 0, "Missing batch process");
         try { await session.Install(third, progress); throw new Exception("Accepted the wrong package"); }
@@ -160,6 +167,10 @@ public partial class MainWindow
                 !await moving.Install(fourth, progress) && moving.WorkerId == 0, "Deferral after approval preserves worker and order");
         }
         var git = App("Git");
+        var moved = new HashSet<BatchSession.Job>();
+        Check(!BatchSession.CanDefer(new("", "", Guid.NewGuid() + ".1"), moved) &&
+            BatchSession.CanDefer(BatchSession.Job.From(editor), moved) &&
+            !BatchSession.CanDefer(BatchSession.Job.From(editor), moved), "Worker deferral is app-only and single-use");
         git.Package = "Git.Git";
         git.InstallDir = @"C:\Program Files\Git\";
         RunningApplications.ProcessInfo[] shells = [
@@ -170,12 +181,29 @@ public partial class MainWindow
             new(5, 0, 5, @"C:\Tools\bash.exe")];
         Check(RunningApplications.Conflict(git, snapshot: shells) is { Count: 2 } conflict &&
             conflict.Message.Contains("Claude Code") && conflict.Message.Contains("bash.exe"), "Identify nested Git shell owners");
+        Check(RunningApplications.Conflict(git, snapshot: [shells[0], new(9, 1, 1, @"C:\Windows\cmd.exe"),
+            new(10, 9, 2, @"C:\Windows\OpenConsole.exe"), shells[1] with { Parent = 10 }]) is { } wrappedGit &&
+            wrappedGit.Message.Contains("Claude Code"), "Trace parent through terminal wrappers");
+        Check(RunningApplications.Conflict(git, snapshot: shells, ignoreRoot: 2) == null,
+            "Exclude the installer and its descendants from stall conflicts");
+        var portableGit = git.Copy();
+        portableGit.InstallDir = @"D:\Git";
+        Check(RunningApplications.Conflict(portableGit, snapshot: [shells[1] with { Path = @"D:\Git\bin\bash.exe" }]) != null,
+            "Git installed at top level");
         Check(RunningApplications.Conflict(git, snapshot: shells[3..]) == null &&
             RunningApplications.Conflict(git, snapshot: [shells[0] with { Started = 6 }, shells[1]]) is { } reused &&
             !reused.Message.Contains("Claude"), "Ignore unrelated files and reused owner PIDs");
         git.InstallDir = @"C:\Program Files";
         Check(RunningApplications.Conflict(git, snapshot: shells) == null, "Do not match the whole Programs folder");
         var browser = App("Browser");
+        browser.Icon = @"D:\Portable\Browser\Browser.exe";
+        Check(RunningApplications.Conflict(browser, snapshot: [new(6, 0, 1, @"D:\Portable\Browser\helper.exe")]) != null,
+            "Detect helpers beside a validated executable icon");
+        var chrome = App("Google Chrome");
+        chrome.Package = "Google.Chrome.EXE";
+        var chromeRoot = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        Check(RunningApplications.Conflict(chrome, snapshot: [new(7, 0, 1, chromeRoot + @"\Google\Chrome\Application\chrome.exe")]) != null,
+            "Chrome EXE fallback without an install directory");
         browser.InstallDir = @"D:\Tools\Browser";
         Check(RunningApplications.Conflict(browser, snapshot: [new(6, 0, 1, @"D:\Tools\Browser\bin\renderer.exe")]) != null,
             "Non-Git helper detection");
@@ -191,6 +219,16 @@ public partial class MainWindow
         Check(!Alert(271) && Alert(361) && !Alert(362, true) && !Alert(363), "CPU and prompt recovery");
         stalled = new("Installing", .5);
         Check(!Alert(455), "Reported progress clears a stall");
+        var patchActivity = new InstallActivity();
+        patchActivity.Describe(stalled, TimeSpan.Zero, false, monitorInstaller: false);
+        Check(patchActivity.Describe(stalled, TimeSpan.FromMinutes(5), false, monitorInstaller: false) is
+            { Alert: false, Hint.Length: > 0 }, "An opaque Windows service cannot trigger a false activity warning");
+        for (int i = 0; i < 100 && monitor.Conflict == null; i++)
+        {
+            monitor.Describe(stalled, TimeSpan.FromSeconds(550), false, () => new AppConflict("fixture", 1, "In use"));
+            await Task.Delay(10);
+        }
+        Check(monitor.Conflict == "In use" && !Alert(551, true) && monitor.Conflict == null, "Discover and clear a late stall conflict");
         Note("Application ownership, helper deferral and installer activity tests passed");
         Check(RunningApplications.Image(sample) == @"C:\Apps\Greenshot\Greenshot.exe", "Greenshot icon path");
         sample.Icon = "\"C:\\Apps\\Greenshot\\Greenshot.exe,0\"";
@@ -306,6 +344,40 @@ public partial class MainWindow
                 lastResults.Window.Close();
             }
             Note("Blocked apps skip ahead, recheck once and stay retryable if still busy");
+            foreach (bool stopEarly in new[] { false, true })
+            {
+                var first = App("Editor");
+                var second = App("Middle");
+                var last = App("Last");
+                first.InstallScope = second.InstallScope = last.InstallScope = "machine";
+                var personal = App("Player");
+                personal.InstallScope = "user";
+                List<Entry> mixed = [first, second, last, personal];
+                using var probe = new BatchSession(mixed, probe: true);
+                var dispatched = new List<Entry>();
+                var attempts = 0;
+                int worker = 0;
+                bool same = true;
+                await RunUpdates(mixed, async (item, status) =>
+                {
+                    dispatched.Add(item);
+                    if (item == personal) return false;
+                    var result = await probe.Install(item, status);
+                    if (item == second)
+                    {
+                        worker = probe.WorkerId;
+                        if (stopEarly) installView!.Stop.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }
+                    else same &= worker == probe.WorkerId;
+                    return result;
+                }, () => Task.FromResult(catalog), probe, detectConflict: item =>
+                    item == last || item == first && ++attempts == 1 ? new("test", 1, "Busy") : null);
+                Check(worker != 0 && same && probe.WorkerId == 0 && (stopEarly
+                    ? dispatched.SequenceEqual([second]) && Equals(lastResults!.Retry.Content, "Retry skipped (3)")
+                    : dispatched.SequenceEqual([second, personal, first]) && Equals(lastResults!.Retry.Content, "Retry skipped (1)")),
+                    "Integrated deferral, one worker, personal jobs, remaining skips and queue stop");
+                lastResults!.Window.Close();
+            }
             var declined = App("Decline");
             declined.InstallScope = "machine";
             using (var termsProbe = new BatchSession([declined], probe: true))

@@ -16,30 +16,30 @@ internal readonly record struct InstallerWindows(bool Consent, nint Window, bool
         while (Process32Next(snapshot, ref entry));
     }
 
-    public static InstallerWindows Inspect(int root, Action<int>? sample = null)
+    internal static HashSet<int> Tree(int root, IEnumerable<(int Id, int Parent)> processes)
     {
-        var children = new Dictionary<int, List<int>>();
-        bool consent = false;
-        ProcessIdToSessionId((uint)Environment.ProcessId, out uint session);
-        foreach (var entry in Processes())
-        {
-            if (string.Equals(entry.Name, "consent.exe", StringComparison.OrdinalIgnoreCase)
-                && ProcessIdToSessionId((uint)entry.Id, out var owner) && owner == session)
-                consent = true;
-            if (!children.TryGetValue(entry.Parent, out var group)) children[entry.Parent] = group = [];
-            group.Add(entry.Id);
-        }
-        if (root <= 0) return new(consent, 0, false);
         var tree = new HashSet<int>();
+        if (root <= 0) return tree;
+        var children = processes.ToLookup(p => p.Parent, p => p.Id);
         var pending = new Queue<int>();
         pending.Enqueue(root);
         while (pending.TryDequeue(out var pid))
-        {
-            if (!tree.Add(pid)) continue;
-            if (pid != root) sample?.Invoke(pid);
-            if (children.TryGetValue(pid, out var group))
-                foreach (var child in group) pending.Enqueue(child);
-        }
+            if (tree.Add(pid))
+                foreach (var child in children[pid]) pending.Enqueue(child);
+        return tree;
+    }
+
+    public static InstallerWindows Inspect(int root, Action<int>? sample = null)
+    {
+        var snapshot = Processes().ToList();
+        ProcessIdToSessionId((uint)Environment.ProcessId, out uint session);
+        bool consent = snapshot.Any(p => string.Equals(p.Name, "consent.exe", StringComparison.OrdinalIgnoreCase)
+            && ProcessIdToSessionId((uint)p.Id, out var owner) && owner == session);
+        if (root <= 0) return new(consent, 0, false);
+        var tree = Tree(root, snapshot.Select(p => (p.Id, p.Parent)));
+        if (sample != null)
+            foreach (var pid in tree)
+                if (pid != root) sample(pid);
 
         nint found = 0;
         EnumWindows((hwnd, _) =>

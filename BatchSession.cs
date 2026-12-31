@@ -40,7 +40,7 @@ internal sealed class BatchSession(List<Entry> batch, bool probe = false) : IDis
                 Regex.IsMatch(Version, @"\A[A-Za-z0-9][A-Za-z0-9_+.-]{0,127}\z");
     }
     sealed record Reply(string State, string Message = "", InstallProgress.Reading? Reading = null, int ProcessId = 0,
-        string Explanation = "");
+        string Explanation = "", bool Active = false);
     readonly Queue<Job> jobs = new(batch.Where(x => x.NeedsAdmin).Select(Job.From));
     readonly HashSet<Job> deferred = [];
     NamedPipeServerStream? server;
@@ -107,7 +107,7 @@ internal sealed class BatchSession(List<Entry> batch, bool probe = false) : IDis
     {
         if (!entry.NeedsAdmin || unavailable != null) return;
         if (!jobs.TryPeek(out var job) || job != Job.From(entry)) throw new InvalidOperationException("Unexpected update order.");
-        if (retryLater && (job.Update != "" || !deferred.Add(job))) throw new InvalidOperationException("Invalid update deferral.");
+        if (retryLater && !CanDefer(job, deferred)) throw new InvalidOperationException("Invalid update deferral.");
         if (server != null)
         {
             try { await server.WriteAsync(new byte[] { retryLater ? (byte)2 : (byte)0 }); }
@@ -150,6 +150,7 @@ internal sealed class BatchSession(List<Entry> batch, bool probe = false) : IDis
             {
                 result = JsonSerializer.Deserialize<Reply>(await Read(server)) ?? throw new IOException("Invalid helper response.");
                 if (result.Reading != null) progress.Receive(result.Reading);
+                if (result.Active) progress.Activity.Active = true;
                 if (result.ProcessId > 0) progress.ProcessId = result.ProcessId;
             } while (result.State == "progress");
         }
@@ -190,6 +191,8 @@ internal sealed class BatchSession(List<Entry> batch, bool probe = false) : IDis
         worker = null;
     }
 
+    internal static bool CanDefer(Job job, HashSet<Job> moved) => job.Update == "" && moved.Add(job);
+
     internal static async Task<int> Worker(string[] args)
     {
         try
@@ -223,7 +226,7 @@ internal sealed class BatchSession(List<Entry> batch, bool probe = false) : IDis
                 await pipe.ReadExactlyAsync(step);
                 if (parent.HasExited) return 1;
                 if (step[0] == 0) continue;
-                if (step[0] == 2 && job.Update == "" && moved.Add(job))
+                if (step[0] == 2 && CanDefer(job, moved))
                 {
                     pending.Enqueue(job);
                     continue;
@@ -236,7 +239,7 @@ internal sealed class BatchSession(List<Entry> batch, bool probe = false) : IDis
                     Task<bool> task;
                     if (simulate)
                     {
-                        await Report(new("progress", Reading: new("Installing", .5)));
+                        await Report(new("progress", Reading: new("Installing", .5), Active: true));
                         if (job.Package == "Fixture.Disconnect") return 1;
                         if (job.Package == "Fixture.Decline") throw new BatchSkippedException("Terms declined", voluntary: true);
                         if (job.Package == "Fixture.Fail") throw new InvalidOperationException("Simulated failure");
@@ -276,12 +279,16 @@ internal sealed class BatchSession(List<Entry> batch, bool probe = false) : IDis
                     InstallProgress.Reading? sent = null;
                     while (!task.IsCompleted)
                     {
-                        var windows = InstallerWindows.Inspect(progress.ProcessId);
+                        // Only the elevated helper may be able to read the installer
+                        // counters. Send a pulse when activity actually changes.
+                        var windows = InstallerWindows.Inspect(progress.ProcessId,
+                            job.Update == "" ? progress.Activity.Probe(progress.Elapsed.Elapsed) : null);
                         var sample = meter.Sample(progress.Latest, windows) with { Minimized = windows.Minimized };
-                        if (sent != sample)
+                        if (sent != sample || progress.Activity.Active)
                         {
-                            try { await Report(new("progress", Reading: sample, ProcessId: progress.ProcessId)); }
+                            try { await Report(new("progress", Reading: sample, ProcessId: progress.ProcessId, Active: progress.Activity.Active)); }
                             catch (IOException) { await task; return 1; }
+                            progress.Activity.Active = false;
                             sent = sample;
                         }
                         await Task.WhenAny(task, Task.Delay(200));
