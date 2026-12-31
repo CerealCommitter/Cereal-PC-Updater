@@ -59,13 +59,27 @@ public partial class MainWindow
             UpdateErrors.NeedsManualReview("0x8A150113") && UpdateErrors.NeedsManualReview("0x8A150114") &&
             !UpdateErrors.NeedsManualReview(msi), "Differentiate incompatible offers from installer failures");
         var linux = Offer("Microsoft.WSL", "Windows Subsystem for Linux", "2.7.11.0", "3.0.5", "user");
-        var native = Scanner.WslCommand(linux);
+        var job = BatchSession.Job.From(linux);
+        var native = Scanner.WslCommand(job);
         Check(native.FileName == System.IO.Path.Combine(Environment.SystemDirectory, "wsl.exe") &&
             native.ArgumentList.SequenceEqual(["--update"]) && !native.UseShellExecute && native.CreateNoWindow &&
             native.RedirectStandardOutput && native.RedirectStandardError && native.Environment["WSL_UTF8"] == "1" &&
-            Scanner.UpgradeCommand(linux).ArgumentList.First() == "upgrade", "Keep the native WSL command separate from WinGet");
-        try { Scanner.WslCommand(photo); throw new Exception("WSL fallback accepted a different package"); }
+            linux.NeedsAdmin && job.IsWsl && job.Valid, "WSL requires approval even with a per-user registration");
+        try { Scanner.UpgradeCommand(linux); throw new Exception("WSL must never fall back to WinGet"); }
         catch (InvalidOperationException) { }
+        try { Scanner.WslCommand(BatchSession.Job.From(photo)); throw new Exception("WSL fallback accepted a different package"); }
+        catch (InvalidOperationException) { }
+        Check(!(job with { Version = "--install" }).Valid && !(job with { Update = Guid.NewGuid() + ".1" }).Valid,
+            "No command arguments or Windows Update identities in a WSL job");
+        Scanner.CheckWslOffer(job, "WSL version: 2.7.11.0");
+        foreach (var report in new[] { "", "Kernel version: 6.6.7", "WSL version: 3.0.5.0", "WSL version: 3.0.6.0" })
+        {
+            try { Scanner.CheckWslOffer(job, report); throw new Exception("Attempt to update missing or current WSL"); }
+            catch (BatchSkippedException) { }
+        }
+        foreach (var error in new[] { "0x80073D28 Found Windows Subsystem for Linux", "0x8A150006 Installer failed with exit code: 0x80073d28" })
+            Check(UpdateErrors.Describe(linux, error, "").Contains("administrator privileges") &&
+                !UpdateErrors.Describe(photo, error, "").Contains("wsl --update"), "Explain package elevation errors");
         Check(!Scanner.WslResult(0, "") && Scanner.WslResult(3010, "") &&
             Scanner.WslResult(unchecked((int)0x80070BC2), ""), "Recognize native WSL restart requests");
         foreach (var code in new[] { 1641, unchecked((int)0x80070669) })
@@ -104,29 +118,31 @@ public partial class MainWindow
                 void CheckOffer() => Check(wsl.Ready != manual && wsl.NeedsReview == manual &&
                     wsl.Latest == "3.0.5" && Scanner.CanUpdateWsl(wsl) && !lastResults!.Retry.IsVisible,
                     "Preserve the original offer and never retry native WSL via WinGet");
-                await RunUpdates([wsl], Update, Report, prepare: (_, _) => Task.FromResult(AppDecision.Cancel), nativeWsl: true);
+                Check(BatchSession.Job.From(wsl) == job && wsl.NeedsAdmin, "Manual and automatic WSL share the same approved job");
+                static Task<string> NoCatalog() => throw new Exception("WSL verification must not use WinGet");
+                await RunUpdates([wsl], Update, NoCatalog, prepare: (_, _) => Task.FromResult(AppDecision.Cancel), readWsl: Report);
                 CheckOffer();
                 await RunUpdates([wsl], Update, Report, prepare: (_, _) =>
                 {
                     tracking!.Cancel();
                     return Task.FromResult(AppDecision.Proceed);
-                }, nativeWsl: true);
+                }, readWsl: Report);
                 Check(!sent, "Canceled before dispatch");
                 CheckOffer();
                 foreach (var error in new Exception[] { new BatchSkippedException("Canceled", voluntary: true),
                     new InvalidOperationException("0x8A150010 test") })
                 {
-                    await RunUpdates([wsl], (_, _) => Task.FromException<bool>(error), Report, nativeWsl: true);
+                    await RunUpdates([wsl], (_, _) => Task.FromException<bool>(error), NoCatalog, readWsl: Report);
                     CheckOffer();
                 }
-                await RunUpdates([wsl], Update, Report, nativeWsl: true);
+                await RunUpdates([wsl], Update, NoCatalog, readWsl: Report);
                 Check(sent && wsl.Current == "3.0.6.0" && !wsl.Ready && !wsl.NeedsReview &&
                     wsl.ManualVersion == "" && lastResults!.Window.Title == "Updates complete", "Verify newer native WSL releases");
             }
             var pending = linux.Copy();
             InstallerCompatibility.Manual(pending, "Use WSL");
             items = [pending];
-            await RunUpdates([pending], (_, _) => Task.FromResult(false), () => Task.FromResult("WSL version: 2.7.11.0"), nativeWsl: true);
+            await RunUpdates([pending], (_, _) => Task.FromResult(false), () => Task.FromResult(""), readWsl: () => Task.FromResult("WSL version: 2.7.11.0"));
             Check(pending.AwaitingCheck && pending.Latest == "3.0.5" && !Scanner.CanUpdateWsl(pending) &&
                 !pending.Ready && !lastResults!.Retry.IsVisible, "Do not count unchanged WSL as verified");
             foreach (var code in new[] { "0x8A150010", "0x8A150014", "0x8A150113", "0x8A150114" })

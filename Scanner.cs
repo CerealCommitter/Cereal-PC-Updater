@@ -59,7 +59,8 @@ public sealed class Entry : System.ComponentModel.INotifyPropertyChanged
     // Offered by Windows as an optional update. It installs only when picked individually.
     public bool Optional { get; set; }
     internal string InstallScope { get; set; } = "";
-    internal bool NeedsAdmin => UpdateId != "" || InstallScope == "machine";
+    internal bool IsWsl => Group == "Applications" && UpdateId == "" && Package == "Microsoft.WSL";
+    internal bool NeedsAdmin => UpdateId != "" || InstallScope == "machine" || IsWsl;
     public string Source { get; set; } = "Local inventory";
     public string State { get; set; } = "Inventory";
     public string Store { get; set; } = "";
@@ -249,7 +250,7 @@ static class Scanner
 
     internal static ProcessStartInfo UpgradeCommand(Entry e, string? executable = null)
     {
-        if (!e.Ready || e.Package == "") throw new InvalidOperationException("Not an automatic application update.");
+        if (!e.Ready || e.Package == "" || e.IsWsl) throw new InvalidOperationException("Not a WinGet application update.");
         var info = new ProcessStartInfo(executable ?? Winget)
         {
             UseShellExecute = false,
@@ -295,12 +296,11 @@ static class Scanner
     }
 
     internal static bool CanUpdateWsl(Entry item) =>
-        item.Group == "Applications" && item.Package == "Microsoft.WSL" && item.UpdateId == "" &&
-        !item.AwaitingCheck && (item.Ready || item.ManualVersion != "");
+        item.IsWsl && !item.AwaitingCheck && (item.Ready || item.ManualVersion != "");
 
-    internal static ProcessStartInfo WslCommand(Entry item)
+    internal static ProcessStartInfo WslCommand(BatchSession.Job job)
     {
-        if (!CanUpdateWsl(item))
+        if (!job.IsWsl || !job.Valid)
             throw new InvalidOperationException("This is not a WSL update.");
         return WslProcess("--update");
     }
@@ -321,10 +321,10 @@ static class Scanner
         };
     }
 
-    internal static async Task<bool> UpdateWsl(Entry item, InstallProgress progress)
+    internal static async Task<bool> UpdateWsl(BatchSession.Job job, InstallProgress progress)
     {
         progress.Stage = "Updating WSL";
-        using var process = new Process { StartInfo = WslCommand(item) };
+        using var process = new Process { StartInfo = WslCommand(job) };
         try { process.Start(); }
         catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
         {
@@ -351,17 +351,31 @@ static class Scanner
 
     internal static Task<string> WslVersion() => RunCaptured(WslProcess("--version"), 15, CancellationToken.None);
 
-    internal static bool VerifyWsl(Entry item, string output)
+    static Version FullVersion(Version v) => new(v.Major, v.Minor, Math.Max(0, v.Build), Math.Max(0, v.Revision));
+
+    static Version? InstalledWsl(string output)
     {
         // Only the first line describes WSL itself. Kernel and Windows versions
         // follow. Older WSL clients can write UTF-16 even on a redirected pipe.
         var line = output.Replace("\0", "").TrimStart().Split(['\r', '\n'], 2)[0];
         var match = Regex.Match(line, @"(?i)\bWSL\b[^0-9\r\n]*(\d+\.\d+\.\d+(?:\.\d+)?)\s*$");
+        return Version.TryParse(match.Groups[1].Value, out var actual) ? actual : null;
+    }
+
+    internal static void CheckWslOffer(BatchSession.Job job, string output)
+    {
+        if (!job.IsWsl || !job.Valid || InstalledWsl(output) is not { } installed)
+            throw new BatchSkippedException("Couldn’t confirm an installed WSL version. Check wsl --version in Windows Terminal.");
+        if (FullVersion(installed) >= FullVersion(Version.Parse(job.Version)))
+            throw new BatchSkippedException($"WSL {installed} already meets the listed version. Scan again.");
+    }
+
+    internal static bool VerifyWsl(Entry item, string output)
+    {
         var offer = item.ManualVersion != "" ? item.ManualVersion : item.Target;
-        static Version Full(Version v) => new(v.Major, v.Minor, Math.Max(0, v.Build), Math.Max(0, v.Revision));
-        if (!CanUpdateWsl(item) || !Version.TryParse(match.Groups[1].Value, out var actual) ||
+        if (!CanUpdateWsl(item) || InstalledWsl(output) is not { } actual ||
             !Version.TryParse(offer, out var expected) || !Version.TryParse(item.Current, out var previous) ||
-            Full(actual) < Full(expected) || Full(actual) <= Full(previous)) return false;
+            FullVersion(actual) < FullVersion(expected) || FullVersion(actual) <= FullVersion(previous)) return false;
         item.Current = actual.ToString();
         item.Target = item.ManualVersion = "";
         item.Chosen = false;
