@@ -33,7 +33,10 @@ static class KbArticles
             {
                 await gate.WaitAsync(token);
                 entered = true;
-                return (kb, await Task.Run(() => (fetch ?? ((x, stop) => Fetch(http, x, stop)))(kb, token), token).WaitAsync(token));
+                var request = Task.Run(() => (fetch ?? ((x, stop) => Fetch(http, x, stop)))(kb, token), token);
+                // A request left behind at the deadline can still fail later.
+                _ = request.ContinueWith(x => x.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                return (kb, await request.WaitAsync(token));
             }
             catch (Exception) { return (kb, null); }
             finally { if (entered) gate.Release(); }
@@ -58,6 +61,8 @@ static class KbArticles
         }
     }
 
+    static bool Mentions(string title, string kb) => Regex.IsMatch(title, $"(?<![0-9]){kb[2..]}(?![0-9])");
+
     // Windows Update calls can hang. Use the fallback when one fails, takes too long or is canceled.
     internal static async Task<T> Within<T>(Task<T> task, T fallback, TimeSpan limit, CancellationToken token)
     {
@@ -71,7 +76,7 @@ static class KbArticles
         title = Regex.Replace(WebUtility.HtmlDecode(title), @"[\s\p{C}]+", " ").Trim();
         if (title.Length > 200) return "";
         title = Regex.Replace(title, @"\s*[|-] Microsoft Support$", "");
-        if (!title.Contains(kb[2..])) return "";
+        if (!Mentions(title, kb)) return "";
         var match = Regex.Match(title, $@"^(?:(?<date>[A-Z][a-z]+ \d{{1,2}}, \d{{4}})\s*[-\u2013\u2014:]\s*)?{kb}\b\s*[-\u2013\u2014:]?\s*(?<rest>.*)$");
         if (!match.Success) return title;
         string date = match.Groups["date"].Value, rest = match.Groups["rest"].Value;
@@ -102,7 +107,7 @@ static class KbArticles
             if (read == 0) break;
             length += read;
             var title = Regex.Match(Encoding.UTF8.GetString(page, 0, length), @"<title(\s[^>]*)?>(?<text>[^<]*)</title", RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
-            if (title.Success) return title.Groups["text"].Value is var text && text.Contains(kb[2..]) ? new(true, text) : new(false, "");
+            if (title.Success) return title.Groups["text"].Value is var text && Mentions(text, kb) ? new(true, text) : new(false, "");
         }
         return null;
     }

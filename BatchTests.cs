@@ -415,6 +415,9 @@ public partial class MainWindow
             try
             {
                 windowsRetries = [TimeSpan.Zero, TimeSpan.Zero];
+                // Earlier batch tests leave their own restart status behind.
+                awaitingRestart.Clear();
+                blockedGroups.Clear();
                 restartPending = () => false;
                 windowsRestart = false;
                 async Task<(bool Verified, int Searches, string Text)> Confirm(bool optional, params Func<Entry, bool, List<Entry>>[] answers)
@@ -441,6 +444,14 @@ public partial class MainWindow
                 Check(items is [{ State: "Review" }] && !windowsRestart, "A listed update without a pending restart needs another check");
                 restartPending = () => true;
                 Check(await Confirm(false, Listed) is (false, 3, _) && windowsRestart && items is [{ State: Scanner.RestartRequired }] && awaitingRestart.Contains(items[0]), "A listed update waits for a pending restart");
+                awaitingRestart.Clear();
+                Check(await Confirm(false, Listed, Offline) is (false, 3, _) && items is [{ State: "Review" }] && awaitingRestart.Count == 0, "A listing followed by failed checks isn't a restart");
+                windowsRetries = [TimeSpan.FromMinutes(5)];
+                var stopping = Confirm(false, Listed);
+                for (int i = 0; i < 250 && !log[0].Contains("checking again"); i++) await Task.Delay(20);
+                tracking!.Cancel();
+                Check(await stopping.WaitAsync(TimeSpan.FromSeconds(5)) is (false, 1, _) && items is [{ State: "Review" }] && awaitingRestart.Count == 0, "Stopping verification isn't a restart");
+                windowsRetries = [TimeSpan.Zero, TimeSpan.Zero];
                 restartPending = () => false;
                 windowsRestart = false;
                 awaitingRestart.Clear();
@@ -592,6 +603,16 @@ public partial class MainWindow
                 items = [Copy("new-key")];
                 KeepRestarts(items);
                 Check(items.SequenceEqual([restartApp]), "An app keeps its restart status when its registration changes");
+                var updated = Copy("other");
+                (updated.Current, updated.Target, updated.State) = ("2.0", "", "Checked");
+                items = [updated, Copy("new-key")];
+                KeepRestarts(items);
+                Check(items.SequenceEqual([updated, restartApp]), "Another copy of the app stays listed");
+                var secondApp = Copy("second");
+                awaitingRestart.Add(secondApp);
+                items = [];
+                KeepRestarts(items);
+                Check(items.SequenceEqual([restartApp, secondApp]), "Two copies both keep their restart status");
                 awaitingRestart.Clear();
                 group = 3;
                 items = [new() { Group = "Windows", Name = "Blocked patch", UpdateId = "b.1", Target = "KB2", State = "Update", Source = "Windows Update" }];
@@ -599,6 +620,19 @@ public partial class MainWindow
                 lastResults!.Window.Close();
                 ShowSummary();
                 Check(windowsRestart && Description.Text.StartsWith("Restart required"), "Report a restart needed before installing");
+                group = 2;
+                ShowSummary();
+                Check(Summary.Text == "Restart Windows to finish updating", "Windows drivers wait for the same restart");
+                group = 1;
+                ShowSummary();
+                Check(Summary.Text == "No automatic updates found", "A Windows restart doesn't affect Applications");
+                var blockedApp = Copy("blocked");
+                items = [blockedApp];
+                await RunUpdates([blockedApp], (_, _) => Task.FromException<bool>(new RestartBeforeInstallException()), () => Task.FromResult(catalog));
+                lastResults!.Window.Close();
+                Check(Description.Text.StartsWith("Restart required"), "Applications reports a restart that blocked an app");
+                blockedGroups.Clear();
+                group = 3;
                 items = [];
                 ShowSummary();
                 Check(Summary.Text == "Restart Windows to finish updating", "Report a restart Windows is waiting for");
@@ -724,7 +758,7 @@ public partial class MainWindow
                 Table.ScrollIntoView(crowded);
                 Table.UpdateLayout();
                 var link = Find<Button>((DataGridRow)Table.ItemContainerGenerator.ContainerFromItem(crowded)).Single(x => x.Name == "ArticleButton");
-                double edge = link.TranslatePoint(new Point(link.ActualWidth, 0), Table).X, columns = Table.Columns.Sum(x => x.ActualWidth);
+                double edge = link.TranslatePoint(new Point(link.ActualWidth, 0), Table).X, columns = Table.Columns.SkipLast(1).Sum(x => x.ActualWidth);
                 Check(link.IsVisible && edge <= columns, $"KB link fits at the minimum width: {edge:N0} of {columns:N0}");
                 Check(Tabs.Children.Cast<Button>().Select(x => x.TranslatePoint(new Point(), Tabs).Y).Distinct().Count() == 1, "Overview tabs fit at the minimum width");
                 var banner = new TextBlock { Text = Description.Text, FontFamily = FontFamily, FontSize = Description.FontSize };
@@ -748,7 +782,7 @@ public partial class MainWindow
                 Check(tab == 2 && visible.SequenceEqual([choice]), "Manual shows the optional update");
                 tab = 0;
             }
-            finally { restartPending = WindowsUpdates.RestartPending; awaitingRestart.Clear(); windowsRestart = false; (searchWindows, windowsRetries, windowsLimit, windowsSearch, outdatedSearch, lastOptional) = (realSearch, realRetries, realLimit, null, null, Task.CompletedTask); }
+            finally { restartPending = WindowsUpdates.RestartPending; blockedGroups.Clear(); awaitingRestart.Clear(); windowsRestart = false; (searchWindows, windowsRetries, windowsLimit, windowsSearch, outdatedSearch, lastOptional) = (realSearch, realRetries, realLimit, null, null, Task.CompletedTask); }
             Note("Optional Windows updates and repeated verification tests passed");
             Note("Batch warning, totals, retry and restart tests passed");
         }

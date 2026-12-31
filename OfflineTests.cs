@@ -266,6 +266,7 @@ public partial class MainWindow
         check(Page(System.Net.HttpStatusCode.OK, support, new StalledStream("<html><TITLE data-x=\"1\">KB5000001: Fix</TITLE>")) == new KbArticles.Article(true, "KB5000001: Fix") &&
             Page(System.Net.HttpStatusCode.NotFound, support, Html("")) == new KbArticles.Article(false, "") &&
             Page(System.Net.HttpStatusCode.NotFound, "proxy.example", Html("")) == null && Page(System.Net.HttpStatusCode.OK, support, Html("<title>MS16-062: Kernel drivers</title>")) == new KbArticles.Article(false, "") &&
+            Page(System.Net.HttpStatusCode.OK, support, Html("<title>KB50000012: Other</title>")) == new KbArticles.Article(false, "") &&
             Page(System.Net.HttpStatusCode.OK, "proxy.example", Html("<title>KB5000001</title>")) == null &&
             Page(System.Net.HttpStatusCode.OK, support, Html(string.Concat(Enumerable.Repeat("<title>", 20000)))) == null && Page(System.Net.HttpStatusCode.ServiceUnavailable, support, Html("")) == null, "KB pages");
         string Device(string name, string key, string version, string group = "Drivers") => new Entry { Group = group, Name = name, Key = key, Current = version }.Installed;

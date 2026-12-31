@@ -33,15 +33,23 @@ public partial class MainWindow : Window
     Task<Dictionary<string, string>>? patchHistory;
     // Updates installed since this app started that need a restart. A new scan keeps their status.
     readonly List<Entry> awaitingRestart = [];
+    // Pages where an update couldn't start until Windows restarts.
+    readonly HashSet<string> blockedGroups = [];
     void KeepRestarts(List<Entry> rows)
     {
         static string Id(Entry x) => x.UpdateId.Split('.')[0];
         foreach (var update in awaitingRestart)
         {
             if (update.UpdateId != "") rows.RemoveAll(x => x.UpdateId != "" && Id(x) == Id(update));
-            else if (rows.Where(x => x.Group == update.Group && (x.Package == update.Package || x.Key != "" && x.Key == update.Key))
-                .OrderByDescending(x => x.Key == update.Key).FirstOrDefault() is { } app) rows.Remove(app);
-            rows.Add(update);
+            else if (App(update) is { } app) rows.Remove(app);
+        }
+        rows.AddRange(awaitingRestart);
+        // An installer can change the registration. Without a clear match, leave every copy listed.
+        Entry? App(Entry update)
+        {
+            var copies = rows.Where(x => x.Group == update.Group && x.Package == update.Package).ToList();
+            return rows.Find(x => x.Group == update.Group && x.Key != "" && x.Key == update.Key) ?? copies.Find(x => x.Key == update.Key) ??
+                (copies.Where(x => x.Ready && x.Target == update.Target).ToList() is [var offer] ? offer : copies is [var only] ? only : null);
         }
     }
     Func<string, List<Entry>> searchWindows = WindowsUpdates.Search;
@@ -445,9 +453,9 @@ public partial class MainWindow : Window
         finally { skipWindows = null; Action.IsEnabled = false; Action.Content = "Scanning…"; }
         // Only a restart clears this, and that closes the app.
         windowsRestart |= await KbArticles.Within(restarting, false, TimeSpan.FromSeconds(5), skip.Token);
-        KeepRestarts(local);
         await patchNames;
         await DescribePatches(local.Where(x => x.UpdateId != "").ToList(), 5);
+        KeepRestarts(local);
         ApplyLauncherReleases(await releases);
         if (catalogLoaded) Note($"WinGet • {local.Count(x => x.Ready && x.Package != "")} upgrades");
         AddGames(local, await games);
@@ -497,7 +505,7 @@ public partial class MainWindow : Window
         else
         {
             var scope = group == 0 ? "PC" : groups[group];
-            bool restart = windowsRestart && (group is 0 or 3) || items.Any(x => InGroup(x) && x.State == Scanner.RestartRequired);
+            bool restart = windowsRestart && (group is 0 or 2 or 3 || blockedGroups.Contains(groups[group])) || items.Any(x => InGroup(x) && x.State == Scanner.RestartRequired);
             string incomplete = (restart && (n > 0 || group == 0 && hasStoreUpdates) ? "Restart required   •   " : "") + (issues > 0 ? "Check incomplete   •   " : "");
             var detail = incomplete + $"{review} manual" + (group == 0 && windows > 0 ? $"   •   {windows} from Windows" : "") +
                 (group == 0 && breakdown != "" ? "   •   " + breakdown : "");
@@ -825,6 +833,7 @@ public partial class MainWindow : Window
                 catch (RestartBeforeInstallException ex)
                 {
                     blocked = windowsRestart = true;
+                    blockedGroups.Add(entry.Group);
                     view.Problem(entry, "Skipped", ex.Message);
                     Note($"Restart needed • {entry.Name} • {ex.Message}");
                 }
@@ -898,7 +907,7 @@ public partial class MainWindow : Window
                 {
                     if (unconfirmed.TryGetValue(update, out var reason))
                     {
-                        if (reason == StillListed && windowsRestart)
+                        if (reason == StillListed && windowsRestart && !lifetime.IsCancellationRequested)
                         {
                             AwaitRestart(update);
                             restart.Add(update);
@@ -934,7 +943,8 @@ public partial class MainWindow : Window
     // Returns the updates that stay unconfirmed, with the reason.
     async Task<Dictionary<Entry, string>> VerifyWindows(List<Entry> patches, CancellationToken token)
     {
-        var open = patches.ToDictionary(x => x, _ => "Windows Update could not confirm the result. Scan again.");
+        const string unknown = "Windows Update could not confirm the result. Scan again.";
+        var open = patches.ToDictionary(x => x, _ => unknown);
         try
         {
             // A search from before the installation can't confirm it.
@@ -954,7 +964,7 @@ public partial class MainWindow : Window
                                 ? StillListed
                                 : "Windows now offers another revision of this update. Scan again.";
                         else if (update.Optional && offers.OptionalProblem != "")
-                            open[update] = "Windows Update could not confirm the result. Scan again.";
+                            open[update] = unknown;
                         else open.Remove(update);
                     }
                     if (token.IsCancellationRequested)
@@ -969,6 +979,8 @@ public partial class MainWindow : Window
                 catch (Exception ex) when (ex is not (OperationCanceledException or TimeoutException))
                 {
                     Note("Windows verification • " + ex.Message);
+                    // An earlier answer may no longer be true.
+                    foreach (var update in open.Keys.ToList()) open[update] = unknown;
                 }
                 if (open.Count == 0 || attempt == windowsRetries.Length) return open;
                 Note($"Windows verification • checking again in {windowsRetries[attempt].TotalSeconds:N0}s");
@@ -978,6 +990,7 @@ public partial class MainWindow : Window
         catch (Exception ex) when (ex is OperationCanceledException or TimeoutException)
         {
             Note("Windows verification • " + (token.IsCancellationRequested ? "Stopped waiting." : ex.Message));
+            foreach (var update in open.Keys.ToList()) open[update] = unknown;
             return open;
         }
     }
