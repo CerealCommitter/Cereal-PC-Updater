@@ -621,6 +621,7 @@ public partial class MainWindow : Window
     {
         if (busy || batch.Count == 0 || batch.Any(x => !x.Ready)) return;
         if (batch.Count == 1) batch[0].InstallScope = "";
+        bool autoDefer;
         retryFrom?.Hide();
         try
         {
@@ -649,7 +650,7 @@ public partial class MainWindow : Window
                 if (skip.IsCancellationRequested || !IsLoaded) return;
             }
             batch = batch.OrderByDescending(x => x.NeedsAdmin).ThenBy(x => x.UpdateId != "").ToList();
-            if (!ConfirmUpdates(batch)) return;
+            if (!ConfirmUpdates(batch, out autoDefer)) return;
             retryFrom?.Close();
             retryFrom = null;
         }
@@ -663,11 +664,13 @@ public partial class MainWindow : Window
         }
         if (capture) return;
         using var session = new BatchSession(batch);
-        await RunUpdates(batch, session.Install, Scanner.Catalog, session);
+        await RunUpdates(batch, session.Install, Scanner.Catalog, session, autoDefer: autoDefer);
     }
 
-    bool ConfirmUpdates(List<Entry> batch)
+    bool ConfirmUpdates(List<Entry> batch) => ConfirmUpdates(batch, out _);
+    bool ConfirmUpdates(List<Entry> batch, out bool autoDefer)
     {
+        autoDefer = false;
         string caution = "Save your work first. Installers may close apps, require a restart or need a new license." +
             (lastResults == null ? "" : "\nStarting this update will replace the previous results window. Its summary stays in Activity.");
         static string DescriptionOf(Entry x) => $"{x.Name}{(x.Optional ? "   •   Optional" : "")}   •   {x.Installed} → {x.VersionText(x.Target)}\n{(x.Package != "" ? x.Package : x.Source.Split('\n')[0])}";
@@ -706,6 +709,17 @@ public partial class MainWindow : Window
             install.IsEnabled = selected.Count > 0;
         }
         body.Children.Add(PanelText(caution));
+        var defer = new CheckBox
+        {
+            Content = "Skip and continue when apps are in use",
+            FontWeight = FontWeights.SemiBold, IsChecked = true,
+            Margin = new Thickness(0, 4, 0, 4)
+        };
+        if (batch.Any(x => x.Package != ""))
+        {
+            body.Children.Add(defer);
+            body.Children.Add(PanelText("Check skipped apps again at the end and update them if closed. Uncheck to decide for each running app."));
+        }
         foreach (var group in batch.GroupBy(x => x.NeedsAdmin ? "Administrator" : x.InstallScope == "user" ? "Your account" : "Will be skipped"))
         {
             bool eligible = group.Key != "Will be skipped";
@@ -741,11 +755,13 @@ public partial class MainWindow : Window
         }
         if (!Dialog("Confirm updates", body, "Install", warning, b => { install = b; Sync(); })) return false;
         batch.RemoveAll(x => !selected.Contains(x));
+        autoDefer = batch.Count > 1 && defer.IsChecked == true;
         return batch.Count > 0;
     }
 
     async Task RunUpdates(List<Entry> batch, Func<Entry, InstallProgress, Task<bool>> install, Func<Task<string>> catalog,
-        BatchSession? session = null, Func<Entry, CancellationToken, Task<AppDecision>>? prepare = null)
+        BatchSession? session = null, Func<Entry, CancellationToken, Task<AppDecision>>? prepare = null,
+        bool autoDefer = true, Func<Entry, AppConflict?>? detectConflict = null)
     {
         using var lifetime = tracking = new CancellationTokenSource();
         lastResults?.Window.Close();
@@ -753,6 +769,8 @@ public partial class MainWindow : Window
         lastSuccess = "";
         stopAfterCurrent = false;
         var succeeded = new List<Entry>();
+        var queue = new List<Entry>(batch);
+        var deferred = new HashSet<Entry>();
         bool blocked = false, initiated = false, uncertainInstaller = false, triedWindows = false, restartReported = false;
         var restart = new HashSet<Entry>();
         void Review(Entry item, string reason)
@@ -770,17 +788,46 @@ public partial class MainWindow : Window
         }
         try
         {
-            for (int i = 0; i < batch.Count; i++)
+            for (int i = 0; i < queue.Count; i++)
             {
-                var entry = batch[i];
-                view.Start(entry);
+                var entry = queue[i];
+                bool retry = i >= batch.Count;
+                view.Start(entry, retry, deferred.Count);
                 bool dispatched = false;
                 try
                 {
                     if (entry.Package != "" && (session?.Available(entry) ?? true))
                     {
+                        bool automatic = view.Batch && autoDefer && (!capture || detectConflict != null);
+                        if (automatic)
+                        {
+                            view.Checking(entry, "Checking running apps");
+                            var conflict = await Task.Run(() => detectConflict != null ? detectConflict(entry) :
+                                RunningApplications.Conflict(entry), lifetime.Token);
+                            await view.Decision;
+                            lifetime.Token.ThrowIfCancellationRequested();
+                            if (conflict != null)
+                            {
+                                bool later = !retry && !stopAfterCurrent;
+                                if (session != null) await session.Skip(entry, retryLater: later);
+                                if (later)
+                                {
+                                    deferred.Add(entry);
+                                    queue.Add(entry);
+                                    view.Defer(entry, conflict.Message);
+                                }
+                                else view.Problem(entry, "Skipped", conflict.Message + " Retry when ready.", retryable: true);
+                                Note($"{(later ? "Deferred" : "Skipped")} • {conflict.Message}");
+                                await view.Decision;
+                                if (!stopAfterCurrent) continue;
+                                foreach (var remaining in queue.Skip(i + 1))
+                                    view.Problem(remaining, "Skipped", "Queue stopped.", retryable: true, voluntary: true);
+                                break;
+                            }
+                            if (retry) view.ReopenReminder = true;
+                        }
                         var decision = prepare != null ? await prepare(entry, lifetime.Token) :
-                            capture ? AppDecision.Proceed : await PrepareApplication(entry, view, lifetime.Token);
+                            capture || automatic ? AppDecision.Proceed : await PrepareApplication(entry, view, lifetime.Token);
                         await view.Decision;
                         lifetime.Token.ThrowIfCancellationRequested();
                         if (decision != AppDecision.Proceed)
@@ -792,7 +839,7 @@ public partial class MainWindow : Window
                             Note($"Skipped • {entry.Name} • {reason}");
                             if (!stopAfterCurrent) continue;
                             var stopped = decision == AppDecision.Cancel ? "Queue canceled." : "Queue stopped.";
-                            foreach (var remaining in batch.Skip(i + 1))
+                            foreach (var remaining in queue.Skip(i + 1))
                                 view.Problem(remaining, "Skipped", stopped, retryable: true, voluntary: true);
                             break;
                         }
@@ -855,7 +902,7 @@ public partial class MainWindow : Window
                 }
                 await view.Decision;
                 if (!blocked && !initiated && !stopAfterCurrent) continue;
-                foreach (var remaining in batch.Skip(i + 1))
+                foreach (var remaining in queue.Skip(i + 1))
                     view.Problem(remaining, "Skipped", blocked || initiated ? "Restart Windows before continuing." : "Queue stopped.",
                         retryable: !uncertainInstaller && !blocked && !initiated, voluntary: !blocked && !initiated);
                 break;

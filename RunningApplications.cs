@@ -14,7 +14,7 @@ namespace ComputerUpdater;
 internal enum AppDecision { Proceed, Skip, Cancel }
 internal enum RunningChoice { Close, Check, TryOpen, Skip, Cancel }
 
-internal static class RunningApplications
+internal static partial class RunningApplications
 {
     internal sealed record Instance(int Pid, long Started, string Image, int Windows, nint Window, bool Elevated);
     internal static bool Greenshot(Entry item) => item.Package.Equals("Greenshot.Greenshot", StringComparison.OrdinalIgnoreCase);
@@ -193,7 +193,7 @@ public partial class MainWindow
         warning.Margin = new Thickness(0, 4, 0, 10);
         panel.Children.Add(warning);
         if (batch) panel.Children.Add(PanelText("Skip leaves this app for later. Cancel, Esc or closing this dialog stops the queue."));
-        var skip = batch ? Btn("Skip this application", () => Choose(RunningChoice.Skip)) : null;
+        var skip = batch ? Btn("Skip and continue", () => Choose(RunningChoice.Skip)) : null;
         var proceed = Dialog("Application running", panel, manual != "" ? "Check again" : "Close and update",
             owner: owner, alternate: skip, cancelLabel: batch ? "Cancel remaining updates" : "Cancel");
         return proceed ? (manual == "" ? RunningChoice.Close : RunningChoice.Check) : choice;
@@ -203,7 +203,30 @@ public partial class MainWindow
         Func<string, List<RunningApplications.Instance>>? detect = null,
         Func<Entry, List<RunningApplications.Instance>, CancellationToken, Task<bool>>? close = null)
     {
-        if (RunningApplications.Image(item) is not { } image) return AppDecision.Proceed;
+        var image = RunningApplications.Image(item);
+        // A helper process, shell or parent application is evidence only. Never
+        // turn that match into a target for a close request.
+        if (detect == null)
+        {
+            while (await Task.Run(() => RunningApplications.Conflict(item, helpersOnly: true), token) is { } conflict)
+            {
+                await view.Decision;
+                token.ThrowIfCancellationRequested();
+                view.Checking(item, "Waiting for your decision");
+                view.Notify(prompt: true);
+                var choice = AskRunning(item, conflict.Location, conflict.Count, conflict.Message, view.Window, view.Batch);
+                token.ThrowIfCancellationRequested();
+                if (choice == RunningChoice.Cancel) return AppDecision.Cancel;
+                if (choice == RunningChoice.Skip) return AppDecision.Skip;
+                if (choice == RunningChoice.TryOpen)
+                {
+                    Note($"Trying update with app open • {item.Name}");
+                    return AppDecision.Proceed;
+                }
+                view.ReopenReminder = true;
+            }
+        }
+        if (image == null) return AppDecision.Proceed;
         detect ??= RunningApplications.Find;
         close ??= RunningApplications.RequestClose;
         view.Checking(item, "Checking running apps");

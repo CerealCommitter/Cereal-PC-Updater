@@ -49,6 +49,8 @@ The **PC updates** window follows each item through installation and version che
 - **Stop after this** skips the rest of the queue without interrupting the active installer.
 - **Stop waiting** lets you leave a stalled update and skips the remaining queue. The active installer may continue. Check its status before trying again.
 
+After 20 seconds without a progress change, the updater reports how long it has been waiting. **Possible stall** means 90 seconds have passed without a progress change or significant activity detected from installer processes. It checks reported progress, child processes, CPU time and I/O. Windows services and some elevated processes can be hard to observe, so this is a warning. Check the installer for prompts and save your work. If setup offers **Cancel**, you can cancel there and let the updater continue once setup exits. The updater never starts a second installation over one it is still tracking.
+
 After the queue finishes, the updater checks installed versions and Windows offers together. The results window returns even if you ran updates in the background. Review each item, then choose **Close** or press Esc to dismiss the results. Starting another confirmed PC update replaces the previous results window. The previous summary remains in **Activity**. A fully verified batch also leaves a timestamp above the banner.
 
 When download byte counts are available, the window and main banner show recent speed and estimated time left for the current download. The estimate excludes installation and the rest of the queue. It disappears when progress stalls and resets when the transfer restarts.
@@ -57,7 +59,11 @@ The updater flashes the taskbar and plays a system alert when it detects a minim
 
 ### Running applications
 
-Before a WinGet application update, the updater checks for a matching executable in your Windows session when it can identify the installed path. Save your work before choosing **Close and update**. The updater requests a normal exit and waits for the app to close. It never forces the app to quit. **Try without closing** lets the installer handle a running app. Save first because the installer may close the app itself or fail. In a batch, **Skip this application** moves to the next update and lets you retry skipped apps later. **Cancel remaining updates**, Esc or closing the running-app prompt stops the queue. A single update has a **Cancel** button.
+Before a WinGet application update, the updater looks for running programs in the app’s installation folder in your Windows session. For example, it can identify Git Bash sessions started by Claude Code. Save your work and close the affected terminals when convenient. Detection depends on readable paths and process information. A running program may be using files the installer needs, even if it has no visible window.
+
+**Skip and continue when apps are in use** is on by default for batches. A blocked app moves to the end of the queue. The updater checks it once more and installs it under the original approval only if the conflict has cleared. Apps still in use appear as **Skipped** with a reason. Close them and use **Retry skipped** in the results. Already launched installers are never automatically retried.
+
+Uncheck that option to decide on each conflict. **Skip and continue** leaves that app out until you explicitly retry. **Cancel remaining updates**, Esc or closing the prompt stops the queue. A single update always prompts about a detected conflict. **Close and update** requests a normal exit only with your permission. The updater never forces an app to quit or sends a close request to the app that started a helper. **Try without closing** lets the installer handle a running app. Save first because the installer may close the app itself or fail.
 
 Multiple windows, elevated apps and apps without a safe exit request need manual closure. When running in the background, the updater signals the taskbar for a decision or a completed batch, including unsuccessful results. A background decision prompt also plays the Windows alert sound. After saving work or dismissing a prompt, **Check again** can offer another normal close request.
 

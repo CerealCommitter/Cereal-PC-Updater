@@ -26,7 +26,8 @@ internal sealed class BatchInstallException(string details, string explanation) 
 }
 
 // Only exact machine offers and Windows Update identities cross the elevation boundary.
-// The launch arguments commit to a fixed plan. Each subsequent byte can only advance it once.
+// The launch arguments commit to a fixed set. A job can move to the end once,
+// before dispatch only. No command can add a job or repeat an installation.
 internal sealed class BatchSession(List<Entry> batch, bool probe = false) : IDisposable
 {
     internal sealed record Job(string Package, string Version, string Update)
@@ -40,10 +41,10 @@ internal sealed class BatchSession(List<Entry> batch, bool probe = false) : IDis
     }
     sealed record Reply(string State, string Message = "", InstallProgress.Reading? Reading = null, int ProcessId = 0,
         string Explanation = "");
-    readonly Job[] jobs = batch.Where(x => x.NeedsAdmin).Select(Job.From).ToArray();
+    readonly Queue<Job> jobs = new(batch.Where(x => x.NeedsAdmin).Select(Job.From));
+    readonly HashSet<Job> deferred = [];
     NamedPipeServerStream? server;
     Process? worker;
-    int next;
     string? unavailable;
     bool approvalDeclined;
     internal int WorkerId => worker?.Id ?? 0;
@@ -71,8 +72,8 @@ internal sealed class BatchSession(List<Entry> batch, bool probe = false) : IDis
 
     async Task Start()
     {
-        var plan = JsonSerializer.SerializeToUtf8Bytes(jobs.Skip(next).ToArray());
-        if (plan.Length > 1048576 || jobs.Any(x => !x.Valid) || jobs.Distinct().Count() != jobs.Length)
+        var plan = JsonSerializer.SerializeToUtf8Bytes(jobs.ToArray());
+        if (plan.Length > 1048576 || jobs.Any(x => !x.Valid) || jobs.Distinct().Count() != jobs.Count)
             throw new InvalidOperationException("Invalid or duplicate administrator update. Scan again.");
         var name = Guid.NewGuid();
         var acl = new PipeSecurity();
@@ -102,21 +103,23 @@ internal sealed class BatchSession(List<Entry> batch, bool probe = false) : IDis
 
     internal bool Available(Entry entry) => !entry.NeedsAdmin || unavailable == null;
 
-    internal async Task Skip(Entry entry)
+    internal async Task Skip(Entry entry, bool retryLater = false)
     {
         if (!entry.NeedsAdmin || unavailable != null) return;
-        if (next >= jobs.Length || jobs[next] != Job.From(entry)) throw new InvalidOperationException("Unexpected update order.");
-        // Before UAC omit this job from the plan. After UAC only discard the next fixed job.
+        if (!jobs.TryPeek(out var job) || job != Job.From(entry)) throw new InvalidOperationException("Unexpected update order.");
+        if (retryLater && (job.Update != "" || !deferred.Add(job))) throw new InvalidOperationException("Invalid update deferral.");
         if (server != null)
         {
-            try { await server.WriteAsync(new byte[] { 0 }); }
+            try { await server.WriteAsync(new byte[] { retryLater ? (byte)2 : (byte)0 }); }
             catch (IOException)
             {
                 unavailable = "Administrator helper disconnected. Retry the remaining updates.";
                 Dispose();
             }
         }
-        if (++next == jobs.Length) Dispose();
+        jobs.Dequeue();
+        if (retryLater) jobs.Enqueue(job);
+        if (jobs.Count == 0) Dispose();
     }
 
     internal async Task<bool> Install(Entry entry, InstallProgress progress)
@@ -129,7 +132,7 @@ internal sealed class BatchSession(List<Entry> batch, bool probe = false) : IDis
             return await Scanner.Install(entry, progress);
         }
         if (unavailable != null) throw new BatchSkippedException(unavailable, approvalDeclined);
-        if (next >= jobs.Length || jobs[next] != Job.From(entry)) throw new InvalidOperationException("Unexpected update order.");
+        if (!jobs.TryPeek(out var job) || job != Job.From(entry)) throw new InvalidOperationException("Unexpected update order.");
         Reply result;
         bool dispatching = false;
         try
@@ -164,7 +167,8 @@ internal sealed class BatchSession(List<Entry> batch, bool probe = false) : IDis
             if (dispatching) throw new InstallationUnknownException(ex);
             throw new IOException(unavailable + " " + ex.Message, ex);
         }
-        if (++next == jobs.Length || result.State is "initiated" or "blocked") Dispose();
+        jobs.Dequeue();
+        if (jobs.Count == 0 || result.State is "initiated" or "blocked") Dispose();
         return result.State switch
         {
             "ok" => false,
@@ -209,7 +213,9 @@ internal sealed class BatchSession(List<Entry> batch, bool probe = false) : IDis
             Task Report(Reply message) => Send(pipe, JsonSerializer.SerializeToUtf8Bytes(message));
             List<Entry>? offers = null;
             string? winget = null, catalogError = null;
-            foreach (var job in approved)
+            var pending = new Queue<Job>(approved);
+            var moved = new HashSet<Job>();
+            while (pending.TryDequeue(out var job))
             {
                 // The user may still be deciding whether to stop. Pipe closure ends the wait
                 // on cancellation, normal disposal or parent exit. No new jobs can be added.
@@ -217,6 +223,11 @@ internal sealed class BatchSession(List<Entry> batch, bool probe = false) : IDis
                 await pipe.ReadExactlyAsync(step);
                 if (parent.HasExited) return 1;
                 if (step[0] == 0) continue;
+                if (step[0] == 2 && job.Update == "" && moved.Add(job))
+                {
+                    pending.Enqueue(job);
+                    continue;
+                }
                 if (step[0] != 1) return 1;
                 Reply result;
                 try

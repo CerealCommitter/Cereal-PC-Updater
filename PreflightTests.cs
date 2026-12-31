@@ -78,7 +78,7 @@ public partial class MainWindow
                 var dialog = view.Window.OwnedWindows.Cast<Window>().FirstOrDefault(x => x.IsVisible);
                 if (dialog == null) return;
                 var buttons = Buttons(dialog).ToList();
-                if (buttons.Any(x => Equals(x.Content, "Skip this application"))) invalid = true;
+                if (buttons.Any(x => Equals(x.Content, "Skip and continue"))) invalid = true;
                 var text = ++dialogs == 1 ? "Close and update" : !retryClose ? "Try without closing" :
                     dialogs == 2 ? "Check again" : "Close and update";
                 if (dialogs == 2 && !buttons.Any(x => Equals(x.Content, "Check again"))) invalid = true;

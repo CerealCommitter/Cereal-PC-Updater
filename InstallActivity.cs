@@ -1,0 +1,91 @@
+using Microsoft.Win32.SafeHandles;
+using System.Runtime.InteropServices;
+
+namespace ComputerUpdater;
+
+// A quiet installer can be waiting for a prompt or working in a service we
+// cannot inspect. This is a diagnostic signal, never permission to kill or retry.
+internal sealed class InstallActivity
+{
+    [StructLayout(LayoutKind.Sequential)]
+    struct IoCounters
+    {
+        public ulong Reads, Writes, Other, ReadBytes, WriteBytes, OtherBytes;
+    }
+    [DllImport("kernel32.dll")] static extern SafeProcessHandle OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("kernel32.dll")] static extern bool GetProcessTimes(SafeProcessHandle process, out long created,
+        out long exited, out long kernel, out long user);
+    [DllImport("kernel32.dll")] static extern bool GetProcessIoCounters(SafeProcessHandle process, out IoCounters counters);
+
+    readonly Dictionary<int, (long Start, long Cpu, ulong Bytes)> samples = [];
+    InstallProgress.Reading? previous;
+    TimeSpan lastProgress, lastActivity, nextSample, nextCheck;
+    Task<AppConflict?>? checking;
+    string? conflict;
+    bool activity;
+
+    // Track descendants, not WinGet's own spinner, pipe traffic or the updater.
+    internal Action<int>? Probe(TimeSpan elapsed)
+    {
+        if (elapsed < nextSample) return null;
+        nextSample = elapsed + TimeSpan.FromSeconds(3);
+        return pid =>
+        {
+            using var handle = OpenProcess(0x1000, false, pid);
+            if (handle.IsInvalid || !GetProcessTimes(handle, out var start, out _, out var kernel, out var user)) return;
+            GetProcessIoCounters(handle, out var io);
+            Record(pid, start, kernel + user, io.ReadBytes + io.WriteBytes);
+        };
+    }
+
+    internal void Record(int pid, long start, long cpu, ulong bytes)
+    {
+        if (samples.TryGetValue(pid, out var old) && old.Start == start &&
+            cpu - old.Cpu < TimeSpan.TicksPerMillisecond * 200 && bytes < old.Bytes + 16384) return;
+        samples[pid] = (start, cpu, bytes);
+        activity = true;
+    }
+
+    internal (string Heading, string Hint, bool Alert) Describe(InstallProgress.Reading reading, TimeSpan now,
+        bool prompt, Func<AppConflict?>? detect = null)
+    {
+        if (prompt || previous == null || previous.Stage != reading.Stage || previous.Fraction != reading.Fraction ||
+            previous.Received != reading.Received || previous.Url != reading.Url)
+        {
+            lastProgress = lastActivity = now;
+            conflict = null;
+            checking = null;
+            nextCheck = now;
+        }
+        previous = reading;
+        if (activity) lastActivity = now;
+        activity = false;
+
+        var phase = reading.Stage;
+        if (prompt || now - lastProgress < TimeSpan.FromSeconds(20)) return (phase, "", false);
+        var quiet = now - lastActivity;
+        var stalled = quiet >= TimeSpan.FromSeconds(90);
+        if (stalled && detect != null && phase is "Installing" or "Removing old version" or "Setup" or "Preparing installer")
+        {
+            if (checking is { IsCompleted: true })
+            {
+                conflict = checking.IsCompletedSuccessfully ? checking.Result?.Message : null;
+                checking = null;
+            }
+            if (checking == null && now >= nextCheck)
+            {
+                nextCheck = now + TimeSpan.FromSeconds(15);
+                checking = Task.Run(detect);
+            }
+        }
+        if (stalled)
+        {
+            string hint = $"No progress or installer activity detected for {MainWindow.Duration(quiet)}. " +
+                (conflict ?? "Check for a hidden prompt. Setup may still be running.");
+            return ("Possible stall", hint, true);
+        }
+        if (lastActivity > lastProgress && quiet < TimeSpan.FromSeconds(15))
+            return (phase, "Installer activity detected. Waiting for a progress report.", false);
+        return (phase, $"No new progress reported for {MainWindow.Duration(now - lastProgress)}.", false);
+    }
+}

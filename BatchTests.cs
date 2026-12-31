@@ -110,7 +110,7 @@ public partial class MainWindow
             pruned = initial && Equals(button.Content, "Install 3") && Body(dialog).Contains("2 updates marked Administrator");
             dialog.DialogResult = true;
         }));
-        Check(ConfirmUpdates(pruning) && pruned && pruning.SequenceEqual(new[] { fail, third, player }),
+        Check(ConfirmUpdates(pruning, out var defer) && defer && pruned && pruning.SequenceEqual(new[] { fail, third, player }),
             "Only selected and eligible jobs may be approved");
         Note("Batch exclusions, live counts and selection tests passed");
 
@@ -148,6 +148,50 @@ public partial class MainWindow
             Icon = "\"C:\\Apps\\Greenshot\\Greenshot.exe\",0",
             InstallDir = @"C:\Apps\Greenshot\"
         };
+        using (var moving = new BatchSession([editor, third, fourth], probe: true))
+        {
+            await moving.Skip(editor, retryLater: true);
+            Check(moving.WorkerId == 0 && !await moving.Install(third, progress), "Deferral before UAC");
+            int helper = moving.WorkerId;
+            await moving.Skip(fourth, retryLater: true);
+            try { await moving.Skip(editor, retryLater: true); throw new Exception("Allowed duplicate deferral"); }
+            catch (InvalidOperationException ex) when (ex.Message.Contains("deferral")) { }
+            Check(helper > 0 && !await moving.Install(editor, progress) && moving.WorkerId == helper &&
+                !await moving.Install(fourth, progress) && moving.WorkerId == 0, "Deferral after approval preserves worker and order");
+        }
+        var git = App("Git");
+        git.Package = "Git.Git";
+        git.InstallDir = @"C:\Program Files\Git\";
+        RunningApplications.ProcessInfo[] shells = [
+            new(1, 0, 1, @"C:\Tools\claude.exe"),
+            new(2, 1, 2, @"C:\Program Files\Git\bin\bash.exe"),
+            new(3, 2, 3, @"C:\Program Files\Git\usr\bin\bash.exe"),
+            new(4, 1, 4, @"C:\Program Files\GitHub\bin\bash.exe"),
+            new(5, 0, 5, @"C:\Tools\bash.exe")];
+        Check(RunningApplications.Conflict(git, snapshot: shells) is { Count: 2 } conflict &&
+            conflict.Message.Contains("Claude Code") && conflict.Message.Contains("bash.exe"), "Identify nested Git shell owners");
+        Check(RunningApplications.Conflict(git, snapshot: shells[3..]) == null &&
+            RunningApplications.Conflict(git, snapshot: [shells[0] with { Started = 6 }, shells[1]]) is { } reused &&
+            !reused.Message.Contains("Claude"), "Ignore unrelated files and reused owner PIDs");
+        git.InstallDir = @"C:\Program Files";
+        Check(RunningApplications.Conflict(git, snapshot: shells) == null, "Do not match the whole Programs folder");
+        var browser = App("Browser");
+        browser.InstallDir = @"D:\Tools\Browser";
+        Check(RunningApplications.Conflict(browser, snapshot: [new(6, 0, 1, @"D:\Tools\Browser\bin\renderer.exe")]) != null,
+            "Non-Git helper detection");
+        var monitor = new InstallActivity();
+        var stalled = new InstallProgress.Reading("Installing", .4);
+        bool Alert(int seconds, bool prompt = false) => monitor.Describe(stalled, TimeSpan.FromSeconds(seconds), prompt).Alert;
+        Check(!Alert(0) && !Alert(89) && Alert(90), "Frozen percentage should alert");
+        monitor.Record(2, 1, 0, 0);
+        Check(!Alert(91), "A new process clears a stall");
+        monitor.Record(2, 1, 0, 20000);
+        Check(!Alert(181) && !Alert(270), "I/O counts as activity");
+        monitor.Record(2, 1, TimeSpan.TicksPerSecond, 20000);
+        Check(!Alert(271) && Alert(361) && !Alert(362, true) && !Alert(363), "CPU and prompt recovery");
+        stalled = new("Installing", .5);
+        Check(!Alert(455), "Reported progress clears a stall");
+        Note("Application ownership, helper deferral and installer activity tests passed");
         Check(RunningApplications.Image(sample) == @"C:\Apps\Greenshot\Greenshot.exe", "Greenshot icon path");
         sample.Icon = "\"C:\\Apps\\Greenshot\\Greenshot.exe,0\"";
         sample.InstallDir = "";
@@ -172,14 +216,14 @@ public partial class MainWindow
             UpdateErrors.Describe(sample, "Installer failed with exit code: 5", "Access is denied").Contains("denied"),
             "Ambiguous installer exit codes require supporting evidence");
         bool wrapped = false;
-        foreach (var (buttonText, expected) in new[] { ("Skip this application", RunningChoice.Skip),
+        foreach (var (buttonText, expected) in new[] { ("Skip and continue", RunningChoice.Skip),
             ("Cancel remaining updates", RunningChoice.Cancel), ("Close and update", RunningChoice.Close),
             ("Check again", RunningChoice.Check), ("Try without closing", RunningChoice.TryOpen) })
         {
             _ = Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
             {
                 var dialog = OwnedWindows.Cast<Window>().Single(x => x.Title == "Application running");
-                if (buttonText == "Skip this application") captureView("running-app.local.png", (FrameworkElement)dialog.Content);
+                if (buttonText == "Skip and continue") captureView("running-app.local.png", (FrameworkElement)dialog.Content);
                 if (buttonText == "Try without closing")
                 {
                     dialog.FontSize = 19;
@@ -244,6 +288,24 @@ public partial class MainWindow
                 !Body(results).Contains("Closing…"), "Show verified results after background updates");
             Find<Button>(results).Single(x => Equals(x.Content, "Close")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(closed && lastResults == null, "Close button dismisses the completed batch");
+            foreach (bool released in new[] { false, true })
+            {
+                var dispatches = new List<string>();
+                var checks = 0;
+                await RunUpdates([App("Editor"), App("Player")], (item, _) =>
+                {
+                    dispatches.Add(item.Name);
+                    return Task.FromResult(false);
+                }, () => Task.FromResult(catalog), detectConflict: item =>
+                    item.Name == "Editor" && (++checks == 1 || !released) ? new("test", 1, "Editor in use") : null);
+                lastResults!.Window.UpdateLayout();
+                Check(checks == 2 && (released
+                    ? dispatches.SequenceEqual(["Player", "Editor"]) && Body(lastResults.Window).Contains("2 verified")
+                    : dispatches.SequenceEqual(["Player"]) && Body(lastResults.Window).Contains("Editor in use") &&
+                        Equals(lastResults.Retry.Content, "Retry skipped (1)")), "Bounded recheck and retry only after release");
+                lastResults.Window.Close();
+            }
+            Note("Blocked apps skip ahead, recheck once and stay retryable if still busy");
             var declined = App("Decline");
             declined.InstallScope = "machine";
             using (var termsProbe = new BatchSession([declined], probe: true))

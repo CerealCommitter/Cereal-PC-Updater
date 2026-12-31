@@ -7,35 +7,45 @@ namespace ComputerUpdater;
 // Only signal its presence. Windows owns all interaction with consent prompts.
 internal readonly record struct InstallerWindows(bool Consent, nint Window, bool Minimized)
 {
-    public static InstallerWindows Inspect(int root)
+    internal static IEnumerable<(int Id, int Parent, string Name)> Processes()
     {
         using var snapshot = CreateToolhelp32Snapshot(2, 0); // TH32CS_SNAPPROCESS
         var entry = new ProcessEntry { Size = (uint)Marshal.SizeOf<ProcessEntry>() };
-        if (snapshot.IsInvalid || !Process32First(snapshot, ref entry)) return default;
-        var children = new Dictionary<uint, List<uint>>();
+        if (snapshot.IsInvalid || !Process32First(snapshot, ref entry)) yield break;
+        do { yield return ((int)entry.Id, (int)entry.Parent, entry.Image); }
+        while (Process32Next(snapshot, ref entry));
+    }
+
+    public static InstallerWindows Inspect(int root, Action<int>? sample = null)
+    {
+        var children = new Dictionary<int, List<int>>();
         bool consent = false;
         ProcessIdToSessionId((uint)Environment.ProcessId, out uint session);
-        do
+        foreach (var entry in Processes())
         {
-            if (string.Equals(entry.Image, "consent.exe", StringComparison.OrdinalIgnoreCase)
-                && ProcessIdToSessionId(entry.Id, out var owner) && owner == session)
+            if (string.Equals(entry.Name, "consent.exe", StringComparison.OrdinalIgnoreCase)
+                && ProcessIdToSessionId((uint)entry.Id, out var owner) && owner == session)
                 consent = true;
             if (!children.TryGetValue(entry.Parent, out var group)) children[entry.Parent] = group = [];
             group.Add(entry.Id);
-        } while (Process32Next(snapshot, ref entry));
+        }
         if (root <= 0) return new(consent, 0, false);
-        var tree = new HashSet<uint>();
-        var pending = new Queue<uint>();
-        pending.Enqueue((uint)root);
+        var tree = new HashSet<int>();
+        var pending = new Queue<int>();
+        pending.Enqueue(root);
         while (pending.TryDequeue(out var pid))
-            if (tree.Add(pid) && children.TryGetValue(pid, out var group))
+        {
+            if (!tree.Add(pid)) continue;
+            if (pid != root) sample?.Invoke(pid);
+            if (children.TryGetValue(pid, out var group))
                 foreach (var child in group) pending.Enqueue(child);
+        }
 
         nint found = 0;
         EnumWindows((hwnd, _) =>
         {
             GetWindowThreadProcessId(hwnd, out var pid);
-            if (!tree.Contains(pid) || !IsWindowVisible(hwnd) || !IsWindowEnabled(hwnd)
+            if (!tree.Contains((int)pid) || !IsWindowVisible(hwnd) || !IsWindowEnabled(hwnd)
                 || GetWindowTextLength(hwnd) == 0) return true;
             found = hwnd;
             return false;
@@ -123,7 +133,7 @@ internal readonly record struct InstallerWindows(bool Consent, nint Window, bool
     [DllImport("kernel32.dll")] static extern SafeFileHandle CreateToolhelp32Snapshot(uint flags, uint pid);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool Process32First(SafeFileHandle handle, ref ProcessEntry entry);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool Process32Next(SafeFileHandle handle, ref ProcessEntry entry);
-    [DllImport("kernel32.dll")] static extern bool ProcessIdToSessionId(uint pid, out uint session);
+    [DllImport("kernel32.dll")] internal static extern bool ProcessIdToSessionId(uint pid, out uint session);
     [DllImport("user32.dll")] static extern bool EnumWindows(WindowCallback callback, nint data);
     [DllImport("user32.dll")] static extern nint GetWindow(nint hwnd, uint command);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(nint hwnd, out uint pid);
