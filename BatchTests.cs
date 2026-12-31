@@ -655,6 +655,15 @@ public partial class MainWindow
                 items = [updated, other];
                 KeepRestarts(items);
                 Check(items.SequenceEqual([other, first]), "Another copy keeps its own offer");
+                (first, other) = (Copy("first"), Copy(""));
+                items = [first, other];
+                await RunUpdates([first], (_, _) => Task.FromResult(true), () => Task.FromResult(catalog));
+                lastResults!.Window.Close();
+                awaitingRestart.Remove(first);
+                awaitingRestart[0] = first;
+                items = [updated, other];
+                KeepRestarts(items);
+                Check(items.SequenceEqual([other, first]), "Another copy without a key keeps its own offer");
                 // Apps that WinGet lists without a registry entry have no key.
                 var unkeyed = Copy("");
                 (updated.Key, awaitingRestart[0]) = ("", unkeyed);

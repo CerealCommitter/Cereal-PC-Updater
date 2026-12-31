@@ -764,7 +764,7 @@ public partial class MainWindow : Window
         {
             Scanner.AwaitRestart(item);
             if (item.UpdateId == "")
-                item.OtherCopies = [.. items.Where(x => x != item && x.Group == item.Group && x.Package == item.Package && x.Key != "").Select(x => x.Key)];
+                item.OtherCopies = [.. items.Where(x => x != item && x.Group == item.Group && x.Package == item.Package && x.Key != item.Key).Select(x => x.Key)];
             awaitingRestart.Add(item);
             view.Problem(item, Scanner.RestartRequired, "Restart Windows to finish installing.");
         }
