@@ -265,7 +265,8 @@ public partial class MainWindow
         const string support = "support.microsoft.com";
         check(Page(System.Net.HttpStatusCode.OK, support, new StalledStream("<html><TITLE data-x=\"1\">KB5000001: Fix</TITLE>")) == new KbArticles.Article(true, "KB5000001: Fix") &&
             Page(System.Net.HttpStatusCode.NotFound, support, Html("")) == new KbArticles.Article(false, "") &&
-            Page(System.Net.HttpStatusCode.NotFound, "proxy.example", Html("")) == null && Page(System.Net.HttpStatusCode.OK, "proxy.example", Html("<title>KB5000001</title>")) == null &&
+            Page(System.Net.HttpStatusCode.NotFound, "proxy.example", Html("")) == null && Page(System.Net.HttpStatusCode.OK, support, Html("<title>MS16-062: Kernel drivers</title>")) == new KbArticles.Article(false, "") &&
+            Page(System.Net.HttpStatusCode.OK, "proxy.example", Html("<title>KB5000001</title>")) == null &&
             Page(System.Net.HttpStatusCode.OK, support, Html(string.Concat(Enumerable.Repeat("<title>", 20000)))) == null && Page(System.Net.HttpStatusCode.ServiceUnavailable, support, Html("")) == null, "KB pages");
         string Device(string name, string key, string version, string group = "Drivers") => new Entry { Group = group, Name = name, Key = key, Current = version }.Installed;
         check(Device("NVIDIA T1000", @"PCI\VEN_10DE&DEV_1FB0", "32.0.16.2101") == "621.01" && Device("NVIDIA A100", "GPU", "32.0.16.2101", "Hardware") == "621.01" &&

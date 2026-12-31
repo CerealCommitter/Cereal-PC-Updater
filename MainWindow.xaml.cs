@@ -26,7 +26,10 @@ public partial class MainWindow : Window
     Task lastOptional = Task.CompletedTask;
     int optionalRun;
     bool windowsRestart;
+    Func<bool> restartPending = WindowsUpdates.RestartPending;
     Task<bool>? restartCheck;
+    // Joins a call that is still stuck instead of starting another.
+    Task<bool> RestartCheck() => restartCheck?.IsCompleted == false ? restartCheck : restartCheck = Task.Run(restartPending);
     Task<Dictionary<string, string>>? patchHistory;
     // Updates installed since this app started that need a restart. A new scan keeps their status.
     readonly List<Entry> awaitingRestart = [];
@@ -413,8 +416,7 @@ public partial class MainWindow : Window
         foreach (var warning in local.Where(x => x.Group == "Warning")) Issue(warning.Name, new Exception(warning.Current), InventoryPages(warning.Name));
         clients = local.Where(x => x.Group == "Client").ToList();
         local.RemoveAll(x => x.Group is "Client" or "Warning");
-        // Join a call that is still stuck from an earlier scan instead of starting another.
-        if (restartCheck?.IsCompleted != false) restartCheck = Task.Run(WindowsUpdates.RestartPending);
+        var restarting = RestartCheck();
         if (patchHistory?.IsCompleted != false) patchHistory = Task.Run(WindowsUpdates.History);
         var patchNames = DescribePatches(local.ToList(), 10);
         async Task DescribePatches(List<Entry> rows, int seconds)
@@ -442,7 +444,7 @@ public partial class MainWindow : Window
         try { windowsChecked = await AddWindows(local, windows, skip.Token); }
         finally { skipWindows = null; Action.IsEnabled = false; Action.Content = "Scanning…"; }
         // Only a restart clears this, and that closes the app.
-        windowsRestart |= await KbArticles.Within(restartCheck, false, TimeSpan.FromSeconds(5), skip.Token);
+        windowsRestart |= await KbArticles.Within(restarting, false, TimeSpan.FromSeconds(5), skip.Token);
         KeepRestarts(local);
         await patchNames;
         await DescribePatches(local.Where(x => x.UpdateId != "").ToList(), 5);
@@ -750,6 +752,12 @@ public partial class MainWindow : Window
             Scanner.Unconfirmed(item, reason);
             view.Problem(item, "Check version", reason);
         }
+        void AwaitRestart(Entry item)
+        {
+            Scanner.AwaitRestart(item);
+            awaitingRestart.Add(item);
+            view.Problem(item, Scanner.RestartRequired, "Restart Windows to finish installing.");
+        }
         try
         {
             for (int i = 0; i < batch.Count; i++)
@@ -842,10 +850,8 @@ public partial class MainWindow : Window
             Status("Checking installed versions", "Verifying updated apps and Windows offers…", "View progress", true);
             foreach (var item in restart)
             {
-                Scanner.AwaitRestart(item);
-                awaitingRestart.Add(item);
+                AwaitRestart(item);
                 if (item.UpdateId != "") windowsRestart = true;
-                view.Problem(item, Scanner.RestartRequired, "Restart Windows to finish installing.");
             }
             var pending = succeeded.Except(restart).ToList();
             if (initiated || lifetime.IsCancellationRequested)
@@ -887,10 +893,18 @@ public partial class MainWindow : Window
             if (patches.Count > 0)
             {
                 var unconfirmed = await VerifyWindows(patches, lifetime.Token);
+                windowsRestart |= await KbArticles.Within(RestartCheck(), false, TimeSpan.FromSeconds(5), lifetime.Token);
                 foreach (var update in patches)
                 {
                     if (unconfirmed.TryGetValue(update, out var reason))
                     {
+                        if (reason == StillListed && windowsRestart)
+                        {
+                            AwaitRestart(update);
+                            restart.Add(update);
+                            Note($"Restart needed • {update.Name} • {reason}");
+                            continue;
+                        }
                         Review(update, reason);
                         Note($"Unconfirmed • {update.Name} • {reason}", true);
                         continue;
@@ -915,6 +929,7 @@ public partial class MainWindow : Window
             ShowSummary();
         }
     }
+    const string StillListed = "Windows reported success but still lists this update. Restart Windows, then scan again.";
     // A driver install can drop the network, and Windows can list an installed update a little longer.
     // Returns the updates that stay unconfirmed, with the reason.
     async Task<Dictionary<Entry, string>> VerifyWindows(List<Entry> patches, CancellationToken token)
@@ -936,7 +951,7 @@ public partial class MainWindow : Window
                         var offer = offers.Updates.Find(x => x.UpdateId.Split('.')[0] == update.UpdateId.Split('.')[0]);
                         if (offer != null)
                             open[update] = offer.UpdateId == update.UpdateId
-                                ? "Windows reported success but still lists this update. Restart Windows, then scan again."
+                                ? StillListed
                                 : "Windows now offers another revision of this update. Scan again.";
                         else if (update.Optional && offers.OptionalProblem != "")
                             open[update] = "Windows Update could not confirm the result. Scan again.";
@@ -1073,6 +1088,8 @@ public partial class MainWindow : Window
         "Checked   •   No newer release was reported by the matched source. This does not guarantee the latest release.\n\n" +
         "Review   •   A publisher lists a newer build or the installed version is uncertain. Check the app’s own updater. The Manual tab lists these with optional Windows updates.\n\n" +
         "Optional   •   Windows returned this update only when asked for optional ones. Update all leaves it out. Install it from its own row or select it.\n\n" +
+        "Restart required   •   The update installed and Windows needs a restart to finish. The status stays after another scan until you restart.\n\n" +
+        "View KB   •   Opens the Microsoft Support article for a Windows update. It is hidden when Microsoft has no article for that number.\n\n" +
         "Inventory   •   Local record only. Windows Update searches the PC for applicable patches, drivers and firmware. Offers appear as separate rows. Check the manufacturer for other BIOS and driver releases.\n\n" +
         "Games   •   Xbox uses the public Microsoft Store listing. Ubisoft Connect uses publisher metadata and downloaded patches. Steam components can have content updates with the same build number. Startup checks the Steam client against Valve’s stable release. Game update flags are local. Open Steam before refreshing. Epic reads classic and EGLv2 installations and recent launcher checks. Legendary can compare unmatched games. Steam Update asks to enable Advanced Steam Integration and queues the selected game. Epic Update only tries the selected game’s launcher button. Update and play may launch the game. PC updates exclude games.\n\n" +
         "Direct stable feeds cover supported Chrome, Firefox, PowerShell, PowerToys, GitHub CLI and uv installations. Windows 11 GeForce checks use NVIDIA Game Ready releases for exact model matches. Supported ASRock boards are checked against ASRock BIOS listings. WinGet uses a community catalog. Double-click a row for sources."));

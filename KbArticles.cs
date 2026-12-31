@@ -9,7 +9,7 @@ namespace ComputerUpdater;
 // Windows lists patches by KB number. Microsoft's support pages and the local update history supply readable names.
 static class KbArticles
 {
-    // Found is false when Microsoft has no page for the number. A failed request returns null instead.
+    // Found is false when Microsoft has no page for the number or shows another article. A failed request returns null instead.
     internal sealed record Article(bool Found, string Title);
 
     static readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(10) };
@@ -44,7 +44,7 @@ static class KbArticles
         {
             string kb = Number(row);
             var article = articles[kb];
-            if (fetch == null && article != null) known[kb] = article;
+            if (fetch == null && article?.Found == true) known[kb] = article;
             row.Help = article?.Found == false ? "" : Url(kb);
             // Windows Update titles that already name a product stay as they are.
             if (row.UpdateId != "" && !Regex.IsMatch(row.Name, @"^\d{4}-\d{2} (Cumulative |Security |Preview |Quality )?Update( Preview)? \(KB\d+\)", RegexOptions.IgnoreCase)) continue;
@@ -102,7 +102,7 @@ static class KbArticles
             if (read == 0) break;
             length += read;
             var title = Regex.Match(Encoding.UTF8.GetString(page, 0, length), @"<title(\s[^>]*)?>(?<text>[^<]*)</title", RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
-            if (title.Success) return new(true, title.Groups["text"].Value);
+            if (title.Success) return title.Groups["text"].Value is var text && text.Contains(kb[2..]) ? new(true, text) : new(false, "");
         }
         return null;
     }

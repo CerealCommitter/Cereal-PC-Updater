@@ -415,6 +415,8 @@ public partial class MainWindow
             try
             {
                 windowsRetries = [TimeSpan.Zero, TimeSpan.Zero];
+                restartPending = () => false;
+                windowsRestart = false;
                 async Task<(bool Verified, int Searches, string Text)> Confirm(bool optional, params Func<Entry, bool, List<Entry>>[] answers)
                 {
                     var update = new Entry { Group = "Windows", Name = "Sample patch", UpdateId = "a.1", Target = "KB1", Optional = optional, State = optional ? "Optional" : "Update" };
@@ -436,6 +438,12 @@ public partial class MainWindow
                 Check(await Confirm(false, Offline, Listed, Gone) is (true, 3, _), "Verify again after a dropped connection or a late listing");
                 Check(await Confirm(false, Offline) is (false, 3, var failed) && failed.Contains("could not confirm"), "Unconfirmed after every retry");
                 Check(await Confirm(false, Listed) is (false, 3, var listed) && listed.Contains("still lists"), "Still listed after every retry");
+                Check(items is [{ State: "Review" }] && !windowsRestart, "A listed update without a pending restart needs another check");
+                restartPending = () => true;
+                Check(await Confirm(false, Listed) is (false, 3, _) && windowsRestart && items is [{ State: Scanner.RestartRequired }] && awaitingRestart.Contains(items[0]), "A listed update waits for a pending restart");
+                restartPending = () => false;
+                windowsRestart = false;
+                awaitingRestart.Clear();
                 Check(await Confirm(false, Partial) is (true, 1, _) && await Confirm(true, Partial, Gone) is (true, 2, _) && await Confirm(true, Partial) is (false, 3, _),
                     "An optional update needs the optional search");
 
@@ -740,7 +748,7 @@ public partial class MainWindow
                 Check(tab == 2 && visible.SequenceEqual([choice]), "Manual shows the optional update");
                 tab = 0;
             }
-            finally { awaitingRestart.Clear(); windowsRestart = false; (searchWindows, windowsRetries, windowsLimit, windowsSearch, outdatedSearch, lastOptional) = (realSearch, realRetries, realLimit, null, null, Task.CompletedTask); }
+            finally { restartPending = WindowsUpdates.RestartPending; awaitingRestart.Clear(); windowsRestart = false; (searchWindows, windowsRetries, windowsLimit, windowsSearch, outdatedSearch, lastOptional) = (realSearch, realRetries, realLimit, null, null, Task.CompletedTask); }
             Note("Optional Windows updates and repeated verification tests passed");
             Note("Batch warning, totals, retry and restart tests passed");
         }
