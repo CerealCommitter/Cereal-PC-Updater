@@ -122,7 +122,7 @@ Online scans contact the configured update services and applicable manufacturers
 
 | What you see | What to do |
 | --- | --- |
-| Apps missing or a scan incomplete | Open **Activity** and **Scan coverage**. Check that `winget --version` works in PowerShell and that Windows Update is reachable. Retry the scan after resolving any source errors. |
+| Apps missing or a scan incomplete | Each page counts only the failed checks that affect it. **Overview** counts them all. Open **Activity** and **Scan coverage**. Check that `winget --version` works in PowerShell and that Windows Update is reachable. Retry the scan after resolving any source errors. |
 | Windows blocks CerealPCUpdater.exe | Verify the checksum, then follow [Windows blocks the download](#windows-blocks-the-download). |
 | No progress during an installation | Check for Windows approval, a minimized setup window or an open application. Use **Show installer** when available. Some installers never report percentages. |
 | An installer finished but the version is unconfirmed | Restart if requested. Run a new scan and check the application’s own version before retrying. |

@@ -56,7 +56,11 @@ public partial class MainWindow : Window
     }
     int group, tab;
     bool busy = true;
-    int problems;
+    // The pages each problem affects. A failed BIOS check doesn't make the Windows page incomplete.
+    readonly List<int[]> problems = [];
+    static readonly int[] everyPage = [1, 2, 3, 4], appPage = [1], windowsPages = [2, 3];
+    internal static int[] PublisherPages(string error) => error.StartsWith("ASRock ") ? [4] : error.StartsWith("NVIDIA ") ? [2] : appPage;
+    int ProblemCount => group == 0 ? problems.Count + GameProblemCount : problems.Count(x => x.Contains(group));
     readonly bool capture;
     static SolidColorBrush ColorOf(string hex) => new((Color)ColorConverter.ConvertFromString(hex));
     static Button Btn(string label, Action action, bool primary = false)
@@ -120,7 +124,7 @@ public partial class MainWindow : Window
                     await RefreshGames();
                 }
                 var liveSummary = offline ? "Offline fixtures" :
-                    $"Live scan • {items.Count(x => x.Automatic)} automatic, {UpdateCount(items.Count(IsGameUpdate), "game")}, {UpdateCount(items.Count(IsLauncherUpdate), "launcher")}, {problems} PC issues, {GameProblemCount} launcher issues";
+                    $"Live scan • {items.Count(x => x.Automatic)} automatic, {UpdateCount(items.Count(IsGameUpdate), "game")}, {UpdateCount(items.Count(IsLauncherUpdate), "launcher")}, {problems.Count} PC issues, {GameProblemCount} launcher issues";
                 var scanLines = log.Where(x => x.Contains("Launcher version •") || x.Contains("Steam diagnostics •") ||
                     x.Contains("Additional launcher cards •") || x.Contains("Startup clients •") || x.Contains("Library size") ||
                     x.Contains("Inventory •") || x.Contains("applicable updates") || x.Contains("WinGet •") && x.EndsWith(" upgrades") ||
@@ -132,7 +136,7 @@ public partial class MainWindow : Window
                 items = Samples();
                 SampleLauncherVersions();
                 clients = [new() { Name = "Ubisoft Connect", Group = "Client" }, new() { Name = "Xbox", Group = "Client" }];
-                problems = 0;
+                problems.Clear();
                 gameIssues.Clear();
                 steamRunning = true;
                 pcTime = gameTime = DateTime.Now;
@@ -333,10 +337,10 @@ public partial class MainWindow : Window
         log.Insert(0, line);
         if (issue) logIssues.Add(line);
     }
-    void Issue(string source, Exception ex) { problems++; Note(source + " • " + ex.Message, true); }
+    void Issue(string source, Exception ex, int[]? pages = null) { problems.Add(pages ?? everyPage); Note(source + " • " + ex.Message, true); }
     async Task<bool> Refresh()
     {
-        problems = 0;
+        problems.Clear();
         lastSuccess = "";
         Stamp.Text = "Full scan in progress…";
         Status("Scanning for updates", "Checking apps, Windows, drivers, hardware and game libraries…", "Scanning…", true);
@@ -378,8 +382,8 @@ public partial class MainWindow : Window
             local = merged;
             catalogLoaded = true;
         }
-        catch (Exception ex) { Issue("WinGet", ex); }
-        foreach (var error in await Scanner.Publishers(local)) Issue("Publisher", new Exception(error));
+        catch (Exception ex) { Issue("WinGet", ex, appPage); }
+        foreach (var error in await Scanner.Publishers(local)) Issue("Publisher", new Exception(error), PublisherPages(error));
         Note($"Direct publisher checks • {local.Count(x => x.PublisherVersion != "")} versions received");
         try { windowsChecked = await AddWindows(local, windows, skip.Token); }
         finally { skipWindows = null; Action.IsEnabled = false; Action.Content = "Scanning…"; }
@@ -402,12 +406,12 @@ public partial class MainWindow : Window
             local.AddRange(wu.Updates);
             int optional = wu.Updates.Count(x => x.Optional);
             Note($"Windows Update • {wu.Updates.Count - optional} applicable updates, {optional} optional");
-            if (wu.OptionalProblem != "") Issue("Windows Update optional updates", new Exception(wu.OptionalProblem));
+            if (wu.OptionalProblem != "") Issue("Windows Update optional updates", new Exception(wu.OptionalProblem), windowsPages);
             return true;
         }
-        catch (OperationCanceledException) { Issue("Windows Update", new Exception("Check skipped. Scan again to retry.")); }
-        catch (TimeoutException) { Issue("Windows Update", new Exception("Search timed out. Scan again to retry.")); }
-        catch (Exception ex) { Issue("Windows Update", ex); }
+        catch (OperationCanceledException) { Issue("Windows Update", new Exception("Check skipped. Scan again to retry."), windowsPages); }
+        catch (TimeoutException) { Issue("Windows Update", new Exception("Search timed out. Scan again to retry."), windowsPages); }
+        catch (Exception ex) { Issue("Windows Update", ex, windowsPages); }
         return false;
     }
 
@@ -421,7 +425,7 @@ public partial class MainWindow : Window
         bool hasStoreUpdates = games + launchers > 0;
         string shortcut = games > 0 ? "View game updates" : "View launcher updates";
         string breakdown = UpdateCount(games, "game") + "   •   " + UpdateCount(launchers, "launcher");
-        int issues = GamesView ? GameProblemCount : problems + (group == 0 ? GameProblemCount : 0);
+        int issues = GamesView ? GameProblemCount : ProblemCount;
         var when = GamesView ? gameTime : pcTime;
         Stamp.Text = (GamesView ? "Library refresh" : "Full scan") +
             $"   ·   {when:G}" + (issues > 0 ? $"   ·   {issues} issue{(issues == 1 ? "" : "s")} in Activity" : "");

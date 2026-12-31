@@ -58,7 +58,8 @@ static class WindowsUpdates
         dynamic searcher = session.CreateUpdateSearcher();
         searcher.Online = true;
         dynamic result = searcher.Search("IsInstalled=0 and IsHidden=0" + filter);
-        if ((int)result.ResultCode != 2) throw new Exception("Windows Update search incomplete.");
+        int code = result.ResultCode;
+        if (code != 2) throw new Exception($"Windows Update search incomplete (result {code}).");
         return result.Updates;
     }
     internal static List<Entry> Search(string filter) => Read(Search(Create("Microsoft.Update.Session"), filter));

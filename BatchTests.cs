@@ -253,10 +253,10 @@ public partial class MainWindow
                     Equals(lastResults.Retry.Content, "Retry skipped (1)"), "Declined terms are a user choice");
                 lastResults.Window.Close();
             }
-            var scanIssues = problems;
+            var scanIssues = problems.Count;
             await RunUpdates([App("Editor")], (_, _) => Task.FromResult(false),
                 () => Task.FromException<string>(new System.IO.IOException("Catalog unavailable")));
-            Check(problems == scanIssues && lastResults!.Window.Title == "Updates need attention",
+            Check(problems.Count == scanIssues && lastResults!.Window.Title == "Updates need attention",
                 "Verification failures must not change the previous scan");
             lastResults!.Window.Close();
 
@@ -493,13 +493,27 @@ public partial class MainWindow
                 Check(await waiting.WaitAsync(TimeSpan.FromSeconds(5)) is (false, 0, _), "Stop waiting for an earlier search");
                 windowsSearch = null;
 
-                int before = problems;
+                int before = problems.Count;
                 var found = new List<Entry>();
                 Check(await AddWindows(found, WindowsSearches.Start(filter => filter == "" ? [late] : throw new Exception("Optional offline"), true), default) &&
-                    found.SequenceEqual([late]) && problems == before + 1 && logIssues.Contains(log[0]) && log[0].Contains("Optional offline"), "A failed optional search is an issue and keeps standard updates");
+                    found.SequenceEqual([late]) && problems.Count == before + 1 && logIssues.Contains(log[0]) && log[0].Contains("Optional offline"), "A failed optional search is an issue and keeps standard updates");
                 Check(!await AddWindows(found, WindowsSearches.Start(_ => throw new Exception("Standard offline"), true), default) &&
-                    found.Count == 1 && problems == before + 2 && log[0].Contains("Standard offline"), "A failed standard search is an issue");
-                problems = before;
+                    found.Count == 1 && problems.Count == before + 2 && log[0].Contains("Standard offline"), "A failed standard search is an issue");
+                problems.Clear();
+                items = [];
+                string Banner(int page) { group = page; ShowSummary(); return Summary.Text; }
+                Issue("Publisher", new Exception("ASRock • Unavailable"), PublisherPages("ASRock • Unavailable"));
+                Check(Banner(4) == "Scan incomplete" && Banner(0) == "Scan incomplete" && Banner(3) == "No automatic updates found" && Banner(1) == "No automatic updates found",
+                    "A failed BIOS check affects only Hardware and Overview");
+                problems.Clear();
+                Issue("Windows Update", new Exception("Offline"), windowsPages);
+                Check(Banner(3) == "Scan incomplete" && Banner(2) == "Scan incomplete" && Banner(4) == "No automatic updates found", "A failed Windows check affects Windows and Drivers");
+                problems.Clear();
+                Issue("Inventory", new Exception("Offline"));
+                Check(Enumerable.Range(0, 5).All(x => Banner(x) == "Scan incomplete"), "A failed inventory affects every page");
+                Check(PublisherPages("NVIDIA • x").SequenceEqual([2]) && PublisherPages("Google.Chrome • x").SequenceEqual([1]), "Publisher problem pages");
+                problems.Clear();
+                group = 0;
 
                 var choice = new Entry { Group = "Windows", Name = "Optional patch", UpdateId = "b.1", Target = "KB2", Optional = true, State = "Optional" };
                 var standard = new Entry { Group = "Windows", Name = "Standard patch", UpdateId = "c.1", Target = "KB3", State = "Update" };

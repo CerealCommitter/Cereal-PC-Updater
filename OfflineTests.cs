@@ -216,6 +216,18 @@ public partial class MainWindow
         int Lookup(bool optional) => WindowsUpdates.Find(filter => { lookups.Add(filter); return filter.Contains("OptionalInstallation") == optional ? 1 : 0; }, x => x, Guid.Empty, 7);
         check(Lookup(false) == 1 && lookups.Count == 1 && Lookup(true) == 1 && lookups.Count == 3 &&
             lookups.All(x => x.StartsWith($" and UpdateID='{Guid.Empty:D}' and RevisionNumber=7")), "Find an optional update before installing");
+        List<Entry> Machine() => [new() { Key = "Board", Maker = "ASRock", Name = "X1 Sample" }, new() { Key = "BIOS", Current = "P1.10" }, new() { Key = "CPU", Maker = "AuthenticAMD" }];
+        string Bios(params string[] pages)
+        {
+            var machine = Machine();
+            int request = 0;
+            try { Asrock.Check(machine, _ => pages[request++] is var page && page == "offline" ? Task.FromException<string>(new System.Net.Http.HttpRequestException(page)) : Task.FromResult(page), TimeSpan.Zero).GetAwaiter().GetResult(); }
+            catch (Exception ex) when (request == 2) { return ex.Message; }
+            return $"{machine[1].PublisherVersion} {machine[1].State} {request}";
+        }
+        const string biosPage = "<meta content=\"ASRock X1 Sample\">Latest BIOS: 1.20<br";
+        check(Bios(biosPage) == "1.20 Review 1" && Bios("partial", biosPage) == "1.20 Review 2" && Bios("offline", biosPage) == "1.20 Review 2" &&
+            Bios("partial", "partial").StartsWith("Could not verify"), "ASRock retry");
         string Device(string name, string key, string version, string group = "Drivers") => new Entry { Group = group, Name = name, Key = key, Current = version }.Installed;
         check(Device("NVIDIA T1000", @"PCI\VEN_10DE&DEV_1FB0", "32.0.16.2101") == "621.01" && Device("NVIDIA A100", "GPU", "32.0.16.2101", "Hardware") == "621.01" &&
             Device("NVIDIA USB Type-C Port Policy Controller", @"PCI\VEN_10DE&DEV_1AD9", "1.52.831.832") == "1.52.831.832" &&
@@ -524,7 +536,7 @@ public partial class MainWindow
         MergeGames(inventory, [Steam(6)!, epic]);
         Check(inventory.Count == 2, "Registry duplicates");
 
-        group = 0; tab = 0; items = []; problems = 0;
+        group = 0; tab = 0; items = []; problems.Clear();
         var pendingLauncher = new Entry { Group = "Games", Store = "Steam", IsClient = true, LauncherUpdate = true, Name = "Steam Client" };
         ReplaceGames([pendingLauncher]);
         Check(Equals(Action.Content, "View launcher updates"), "Launcher-only shortcut label");
